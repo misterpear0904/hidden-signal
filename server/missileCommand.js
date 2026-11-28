@@ -1144,10 +1144,8 @@ export function mcTickPayload(state, now = Date.now(), dyn = mcDynSnapshot(state
     }));
   }
 
-  // Building dynamic fields that changed. Player-owned + enemy values both
-  // included (matching current behavior: enemy core HP and visible shields
-  // are public; hidden values can't be located on the map because patches
-  // carry no coordinates).
+  // Building dynamic fields that changed. Filter this shared diff for each
+  // recipient with filterMissileTickForPlayer before sending it on the wire.
   for (const b of Object.values(state.buildings ?? {})) {
     const key = mcDynKey(b);
     if (dyn.bd[b.id] === key) continue;
@@ -1171,6 +1169,25 @@ export function mcTickPayload(state, now = Date.now(), dyn = mcDynSnapshot(state
       : null;
   }
 
+  return out;
+}
+
+// Slim ticks must obey the same live-vision rule as full room states.
+// Stable IDs and type-specific fields reveal hidden activity even without
+// coordinates. Reveals/expiry already trigger full states and resync dyn,
+// so the shared diff cache can still be reused for all recipients.
+export function filterMissileTickForPlayer(payload, state, playerId, now = Date.now()) {
+  if (!payload.bd || !state?.fogOfWar || !playerId || !state.exploredTiles) return payload;
+  const explored = state.exploredTiles[playerId] ?? {};
+  const bd = {};
+  for (const [id, patch] of Object.entries(payload.bd)) {
+    const b = state.buildings[id];
+    if (!b) continue;
+    const expiry = explored[`${b.gx},${b.gy}`];
+    if (b.ownerId === playerId || b.type === 'core' || expiry === 0 || expiry > now) bd[id] = patch;
+  }
+  const { bd: _allBuildings, ...out } = payload;
+  if (Object.keys(bd).length) out.bd = bd;
   return out;
 }
 
@@ -1298,10 +1315,16 @@ export function tickMissileCommand(state, now = Date.now()) {
     }
   }
 
+  // Construction/sales are settled; building membership stays fixed until
+  // missile impacts below. Reuse one snapshot across the continuous phases.
+  const tickBuildings = Object.values(state.buildings);
+  const sellingIds = new Set(Object.values(state.pending ?? {})
+    .filter(p => p.kind === 'sell').map(p => p.sellOf));
+
   // 0b. Missile builds finishing now (one at a time per launcher), then
   // auto-load kicks off the next one wherever stock isn't full and the
   // owner can afford it. Always on — no toggle.
-  for (const b of Object.values(state.buildings)) {
+  for (const b of tickBuildings) {
     if (b.type !== 'launcher') continue;
     if ((b.loadingUntil ?? 0) > 0 && (b.loadingUntil ?? 0) <= now) {
       const maxStock = b.maxStock ?? MISSILE_CONFIG.maxStock;
@@ -1312,14 +1335,14 @@ export function tickMissileCommand(state, now = Date.now()) {
       b.loadingUntil = 0;
     }
   }
-  for (const b of Object.values(state.buildings)) {
+  for (const b of tickBuildings) {
     if (b.type !== 'launcher') continue;
     if ((b.loadingUntil ?? 0) > now) continue;
     if ((b.stock ?? 0) >= (b.maxStock ?? MISSILE_CONFIG.maxStock)) continue;
     // A launcher the owner initiated a sale on keeps auto-loading at full
     // price until demolition lands — stop spending their money (paid stock
     // would be destroyed with the building anyway).
-    if (pendingSellFor(state, b.id)) continue;
+    if (sellingIds.has(b.id)) continue;
     if ((state.resources[b.ownerId] ?? 0) < (b.missileCost || 0)) continue;
     state.resources[b.ownerId] -= b.missileCost;
     b.loadingUntil = now + (MISSILE_CONFIG.loadMs ?? 5000) / surgeRate(state, b.ownerId, now);
@@ -1335,7 +1358,7 @@ export function tickMissileCommand(state, now = Date.now()) {
       const side = missileSideForPlayer(state, pid);
       if (!side) { state.keepFire[pid] = null; continue; }
       const enemySide = side === 'top' ? 'bottom' : 'top';
-      for (const b of Object.values(state.buildings)) {
+      for (const b of tickBuildings) {
         if (b.type !== 'launcher' || b.ownerId !== pid) continue;
         if (b.launcherType !== lock.launcherType) continue;
         if ((b.stock ?? 0) <= 0) continue;
@@ -1346,14 +1369,14 @@ export function tickMissileCommand(state, now = Date.now()) {
   }
 
   // 1. Economy income (continuous) — generators plus each living core's baseline
-  for (const b of Object.values(state.buildings)) {
+  for (const b of tickBuildings) {
     if (b.type !== 'economy') continue;
     const gain = (b.incomePerSec ?? 0) * dt;
     state.resources[b.ownerId] = (state.resources[b.ownerId] ?? 0) + gain;
     try { ensureStats(state, b.ownerId).incomeEconomy += gain; } catch { /* stats optional */ }
   }
   const coreIncome = state.coreIncomePerSec ?? MISSILE_CONFIG.coreIncomePerSec;
-  for (const b of Object.values(state.buildings)) {
+  for (const b of tickBuildings) {
     if (b.type !== 'core') continue;
     if ((b.coreHp ?? 0) <= 0) continue;
     const gain = coreIncome * dt;
@@ -1376,7 +1399,7 @@ export function tickMissileCommand(state, now = Date.now()) {
     }
   }
   // 2. Core regen (dead cores stay dead)
-  for (const b of Object.values(state.buildings)) {
+  for (const b of tickBuildings) {
     if (b.type !== 'core') continue;
     if ((b.coreHp ?? 0) <= 0) continue;
     b.coreHp = Math.min(b.maxCoreHp, (b.coreHp ?? b.maxCoreHp) + (b.coreRegenPerSec ?? 0) * dt);
@@ -1386,8 +1409,8 @@ export function tickMissileCommand(state, now = Date.now()) {
   //    The target id is stored on the healer so clients can draw the heal beam.
   //    Shields also slowly self-repair (1/8 of a same-level healer's rate).
   const healerTiles = state.healerTiles ?? MISSILE_CONFIG.healerTiles;
-  const shields = Object.values(state.buildings).filter(b => isShieldType(b.type));
-  const healers = Object.values(state.buildings).filter(b => b.type === 'healer');
+  const shields = tickBuildings.filter(b => isShieldType(b.type));
+  const healers = tickBuildings.filter(b => b.type === 'healer');
   for (const h of healers) {
     let best = null;
     let bestPct = 1;
@@ -1419,7 +1442,10 @@ export function tickMissileCommand(state, now = Date.now()) {
     const dx = m.targetX - m.currentX;
     const dy = m.targetY - m.currentY;
     const d = Math.sqrt(dx * dx + dy * dy);
-    const step = (m.speed || 0.5) * dt;
+    // A launch can occur partway through this tick. Waiting for deployAt
+    // must not award a whole tick of movement on the first active frame.
+    const flightDt = Math.min(dt, Math.max(0, (now - (m.deployAt ?? last)) / 1000));
+    const step = (m.speed || 0.5) * flightDt;
     if (d <= step + 1e-6) {
       // impact!
       const ownerSide = missileSideForPlayer(state, m.ownerId);

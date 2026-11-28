@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useCallback } from 'react';
 import './index.css';
 import { useSocket, type GuessData } from './hooks/useSocket';
 import { useVersionCheck } from './hooks/useVersionCheck';
@@ -6,26 +6,25 @@ import type { ChromaOptions, TerritoryOptions, LiarOptions, BluffAction, Missile
 import { TOTAL_ROUNDS } from './constants';
 import ErrorBoundary from './components/ErrorBoundary';
 import LandingPage from './components/LandingPage';
-import Lobby from './components/Lobby';
-import RoleReveal from './components/RoleReveal';
-import SignalPhase from './components/SignalPhase';
-import DiscussPhase from './components/DiscussPhase';
-import GuessPhase from './components/GuessPhase';
-import RoundReveal from './components/RoundReveal';
-import FinalLeaderboard from './components/FinalLeaderboard';
-import EndGameVote from './components/EndGameVote';
-
-import ChromaShiftGame from './components/ChromaShiftGame';
-import TerritoryPushGame from './components/TerritoryPushGame';
-import BlendWordPhase from './components/BlendWordPhase';
-import BlendVotePhase from './components/BlendVotePhase';
-import BlendGuessPhase from './components/BlendGuessPhase';
-import BlendRevealPhase from './components/BlendRevealPhase';
-import LiarBidPhase from './components/LiarBidPhase';
-import LiarRevealPhase from './components/LiarRevealPhase';
-import BluffBetPhase from './components/BluffBetPhase';
-import BluffRevealPhase from './components/BluffRevealPhase';
-import MissileCommandGame from './components/missileCommand/MissileCommandGame';
+const Lobby = lazy(() => import('./components/Lobby'));
+const RoleReveal = lazy(() => import('./components/RoleReveal'));
+const SignalPhase = lazy(() => import('./components/SignalPhase'));
+const DiscussPhase = lazy(() => import('./components/DiscussPhase'));
+const GuessPhase = lazy(() => import('./components/GuessPhase'));
+const RoundReveal = lazy(() => import('./components/RoundReveal'));
+const FinalLeaderboard = lazy(() => import('./components/FinalLeaderboard'));
+const EndGameVote = lazy(() => import('./components/EndGameVote'));
+const ChromaShiftGame = lazy(() => import('./components/ChromaShiftGame'));
+const TerritoryPushGame = lazy(() => import('./components/TerritoryPushGame'));
+const BlendWordPhase = lazy(() => import('./components/BlendWordPhase'));
+const BlendVotePhase = lazy(() => import('./components/BlendVotePhase'));
+const BlendGuessPhase = lazy(() => import('./components/BlendGuessPhase'));
+const BlendRevealPhase = lazy(() => import('./components/BlendRevealPhase'));
+const LiarBidPhase = lazy(() => import('./components/LiarBidPhase'));
+const LiarRevealPhase = lazy(() => import('./components/LiarRevealPhase'));
+const BluffBetPhase = lazy(() => import('./components/BluffBetPhase'));
+const BluffRevealPhase = lazy(() => import('./components/BluffRevealPhase'));
+const MissileCommandGame = lazy(() => import('./components/missileCommand/MissileCommandGame'));
 import RoomExpired from './components/RoomExpired';
 import RestoreChoice from './components/RestoreChoice';
 
@@ -511,7 +510,9 @@ export default function App() {
         </div>
       )}
       <ErrorBoundary>
-        {renderPhase()}
+        <Suspense fallback={<LoadingScreen text="Loading game..." />}>
+          {renderPhase()}
+        </Suspense>
       </ErrorBoundary>
       {/* Task 1: while a game action awaits its server ack, say so — the UI
           may not claim success until the ack lands, so the wait is visible. */}
@@ -565,14 +566,18 @@ export default function App() {
         </div>
       )}
       {inRoom && roomState && roomState.phase !== 'lobby' && roomState.phase !== 'end' && (
-        <EndGameVote
-          roomState={roomState}
-          myId={myId}
-          isHost={isHost}
-          onRequest={handleRequestEndVote}
-          onVote={handleSubmitEndVote}
-          onCancel={handleCancelEndVote}
-        />
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <EndGameVote
+              roomState={roomState}
+              myId={myId}
+              isHost={isHost}
+              onRequest={handleRequestEndVote}
+              onVote={handleSubmitEndVote}
+              onCancel={handleCancelEndVote}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
       {inRoom && roomState && roomState.phase !== 'lobby' && roomState.phase !== 'end' && roomState.phase !== 'missile-command-end' && (
         <button

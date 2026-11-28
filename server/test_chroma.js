@@ -126,3 +126,35 @@ test('joinRoom still rejects full/in-progress/missing rooms and fresh names push
   assert.ok(!steal.error, 'connected duplicate name still joins (distinct player)');
   assert.equal(room.players.length, 3);
 });
+
+test('colorShift option adjusts how large the tile color change is', () => {
+  const hexDist = (a, b) => {
+    const pa = parseInt(a.slice(1), 16);
+    const pb = parseInt(b.slice(1), 16);
+    const dr = ((pa >> 16) & 0xff) - ((pb >> 16) & 0xff);
+    const dg = ((pa >> 8) & 0xff) - ((pb >> 8) & 0xff);
+    const db = (pa & 0xff) - (pb & 0xff);
+    return Math.hypot(dr, dg, db);
+  };
+  const gradDist = (g1, g2) => hexDist(g1[0], g2[0]) + hexDist(g1[1], g2[1]);
+
+  const measure = (colorShift) => {
+    for (const code of [...rooms.keys()]) rooms.delete(code);
+    const room = createRoom('sock-host', 'HOST');
+    joinRoom(room.code, 'sock-p2', 'P2');
+    selectGame(room.code, 'chroma-shift');
+    assert.equal(room.chromaOptions.colorShift, 'medium', 'defaults to medium');
+    updateChromaOptions(room.code, { colorShift: 'invalid-size' });
+    assert.equal(room.chromaOptions.colorShift, 'medium', 'invalid value ignored');
+    updateChromaOptions(room.code, { colorShift });
+    assert.equal(room.chromaOptions.colorShift, colorShift);
+    startGame(room.code);
+    return gradDist(room.chromaState.baseGradient, room.chromaState.targetGradient);
+  };
+
+  const dSmall = measure('small');
+  const dMedium = measure('medium');
+  const dLarge = measure('large');
+  assert.ok(dSmall > 0 && dSmall < dMedium, `small (${dSmall}) should be smaller than medium (${dMedium})`);
+  assert.ok(dMedium < dLarge, `medium (${dMedium}) should be smaller than large (${dLarge})`);
+});

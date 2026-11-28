@@ -23,6 +23,7 @@ import {
   missileIncomePerSec,
   cellDist,
   filterMissileStateForPlayer,
+  filterMissileTickForPlayer,
   missileAiTick,
   mcTickPayload,
   mcDynSnapshot,
@@ -1680,4 +1681,40 @@ test('GM: AI-driven structural changes mark the room dirty (ai-act)', () => {
 });
 
 // restore real clock for any later suites in this process
+test('mcTick: per-player filtering hides enemy activity on dark and stale tiles', () => {
+  const s = createMissileCommandState([P1, P2], { fogOfWar: true, fogHistory: true });
+  s.buildings.hidden = { id: 'hidden', type: 'launcher', ownerId: P2, gx: 0, gy: 0 };
+  s.buildings.stale = { id: 'stale', type: 'shield', ownerId: P2, gx: 1, gy: 0 };
+  s.buildings.live = { id: 'live', type: 'healer', ownerId: P2, gx: 2, gy: 0 };
+  s.exploredTiles[P1]['1,0'] = -1;
+  s.exploredTiles[P1]['2,0'] = fakeNow + 1000;
+  const payload = { t: fakeNow, res: { [P1]: 100 }, bd: {
+    hidden: { st: 2 }, stale: { s: 50 }, live: { ht: null }, core_bottom: { c: 2000 },
+  } };
+  const mine = filterMissileTickForPlayer(payload, s, P1, fakeNow);
+  assert.deepEqual(Object.keys(mine.bd).sort(), ['core_bottom', 'live']);
+  assert.equal(mine.res, payload.res);
+  assert.equal(filterMissileTickForPlayer(payload, s, P2, fakeNow).bd.hidden.st, 2);
+  assert.equal(payload.bd.hidden.st, 2, 'shared payload stays intact for the other recipient');
+  assert.equal(filterMissileTickForPlayer({ bd: { hidden: { st: 2 } } }, s, P1, fakeNow).bd, undefined);
+  s.exploredTiles[P1]['0,0'] = fakeNow + 1000;
+  assert.equal(filterMissileTickForPlayer(payload, s, P1, fakeNow).bd.hidden.st, 2);
+  assert.equal(filterMissileTickForPlayer(payload, s, P1, fakeNow + 1000).bd.hidden, undefined);
+  s.fogOfWar = false;
+  assert.equal(filterMissileTickForPlayer(payload, s, P1, fakeNow), payload);
+});
+
+test('staggered missiles move only for the active portion of the first tick', () => {
+  const s = fresh();
+  s.missiles = [{ id: 'timed', ownerId: P1, launcherType: 'single',
+    currentX: 0.1, currentY: 0.1, targetX: 0.9, targetY: 0.1,
+    targetGx: 0, targetGy: 0, speed: 0.2, deployAt: fakeNow + 100 }];
+  advance(90, s);
+  assert.equal(s.missiles[0].currentX, 0.1, 'not deployed yet');
+  advance(60, s);
+  assert.ok(Math.abs(s.missiles[0].currentX - 0.11) < 1e-9, 'only 50ms of movement, not the whole 60ms tick');
+  advance(150, s);
+  assert.ok(Math.abs(s.missiles[0].currentX - 0.14) < 1e-9, 'subsequent ticks receive their full elapsed time');
+});
+
 test('teardown clock', () => { Date.now = realNow; });

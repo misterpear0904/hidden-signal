@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type { RoomState, RoleData, RoundRevealData, ChromaOptions, TerritoryOptions, LiarOptions, BluffAction, MissileBuildAction, MissileUpgradeAction, MissileLaunchAction, MissileTypeLaunchAction, MissileLoadAction, MissileKeepFireAction, MissileDesperationAction, MissileCommandOptions } from '../types/game';
 import { saveRoomSession, clearRoomSession, readRoomSession } from '../utils/roomSession';import { applyMissileTick, type MissileTickPayload } from '../components/missileCommand/mcTick';
+import { serverClock } from '../utils/serverClock';
 
 const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:3001';
 
@@ -401,13 +402,14 @@ export function useSocket(): SocketHookReturn {
       }
       // Reset heartbeat tracking for this fresh connection.
       heartbeatDeadRef.current = false;
+      serverClock.reset();
       lastHeartbeatSentRef.current = 0;
       lastHeartbeatAckRef.current = 0;
 
       // Probe immediately so a dead connection is detected quickly even if it
       // drops right after connect.
       if (s.connected && roomCodeRef.current) {
-        const ts = Date.now();
+        const ts = performance.now();
         lastHeartbeatSentRef.current = ts;
         s.emit('heartbeat', { roomCode: roomCodeRef.current, timestamp: ts });
       }
@@ -416,7 +418,7 @@ export function useSocket(): SocketHookReturn {
       if (heartbeatRef.current) clearInterval(heartbeatRef.current);
       heartbeatRef.current = setInterval(() => {
         if (s.connected && roomCodeRef.current) {
-          const ts = Date.now();
+          const ts = performance.now();
           lastHeartbeatSentRef.current = ts;
           s.emit('heartbeat', { roomCode: roomCodeRef.current, timestamp: ts });
         }
@@ -432,7 +434,7 @@ export function useSocket(): SocketHookReturn {
         const sent = lastHeartbeatSentRef.current;
         if (!sent) return;
         if (lastHeartbeatAckRef.current >= sent) return;
-        if (Date.now() - sent <= HEARTBEAT_TIMEOUT_MS) return;
+        if (performance.now() - sent <= HEARTBEAT_TIMEOUT_MS) return;
         // Missed ack -> drop.
         heartbeatDeadRef.current = true;
         reconnectingRef.current = true;
@@ -538,6 +540,7 @@ export function useSocket(): SocketHookReturn {
       }
     };
     const onRoomState = (state: RoomState) => {
+      serverClock.observe(state.serverTime);
       setRoomState(state);
       // Clear reveal when moving to a new round's role-reveal phase
       if (state.phase === 'role-reveal') {
@@ -548,6 +551,7 @@ export function useSocket(): SocketHookReturn {
     // Slim high-frequency missile stream: merges into the current room state
     // (FIFO with room-state is guaranteed on one socket, see mcTick.ts).
     const onMcTick = (payload: MissileTickPayload) => {
+      serverClock.observe(payload.t);
       setRoomState(prev => (prev ? applyMissileTick(prev, payload) : prev));
     };
     const onRole = (role: RoleData) => setMyRole(role);
@@ -631,8 +635,13 @@ export function useSocket(): SocketHookReturn {
       bootIdRef.current = bootId;
     };
 
-    const onHeartbeatAck = ({ clientTimestamp }: { serverTime?: number; clientTimestamp?: number }) => {
-      const ts = clientTimestamp || Date.now();
+    const onHeartbeatAck = ({ serverTime, clientTimestamp }: { serverTime?: number; clientTimestamp?: number }) => {
+      // Only accept the outstanding probe: late/replayed acks must not skew
+      // the estimate or use a timestamp from a previous connection.
+      if (clientTimestamp === lastHeartbeatSentRef.current && clientTimestamp !== 0) {
+        serverClock.sync(serverTime, clientTimestamp);
+      }
+      const ts = clientTimestamp ?? performance.now();
       if (ts > lastHeartbeatAckRef.current) lastHeartbeatAckRef.current = ts;
       heartbeatDeadRef.current = false;
       if (s.connected) {

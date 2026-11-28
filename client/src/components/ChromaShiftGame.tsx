@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { RoomState } from '../types/game';
 import type { ActionAck } from '../hooks/useSocket';
 import { TOTAL_ROUNDS } from '../constants';
+import TimerBar from './TimerBar';
 
 interface Props {
   roomState: RoomState;
@@ -122,6 +123,7 @@ export default function ChromaShiftGame({ roomState, myId, isHost = false, onGue
   const [toastText, setToastText] = useState('⚠️ Incorrect tile! -1 Point Penalty!');
   const [raceNow, setRaceNow] = useState(() => Date.now());
   const raceEndAt = chromaState?.raceEndAt ?? null;
+  const roundTimerEnd = roomState.timerEnd ?? chromaState?.roundEndsAt ?? null;
   const isRace = !isReveal && raceEndAt !== null && raceEndAt !== undefined;
   const solvers = chromaState?.solvers ?? [];
   const iSolved = solvers.some(s => s.playerId === myId);
@@ -354,6 +356,11 @@ export default function ChromaShiftGame({ roomState, myId, isHost = false, onGue
                   ⚖️ Fair Pts (+{difficulty === 'easy' ? 1 : difficulty === 'medium' ? 2 : 3})
                 </span>
               )}
+              {chromaOptions?.colorShift && chromaOptions.colorShift !== 'medium' && (
+                <span className="badge badge-purple" style={{ fontSize: '0.7rem', whiteSpace: 'nowrap', textTransform: 'capitalize' }}>
+                  🎨 {chromaOptions.colorShift} Shift
+                </span>
+              )}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -446,6 +453,11 @@ export default function ChromaShiftGame({ roomState, myId, isHost = false, onGue
                   : `🏁 ${chromaState?.firstFinderName ?? 'Someone'} found it! ${raceSecsLeft}s left — find it too for half points!`)
               : `Spot the single tile (among ${totalTiles} tiles) that is slowly changing color and click it first!`}
           </p>
+          {!isReveal && !isRace && roundTimerEnd != null && (
+            <div style={{ maxWidth: 540, margin: '0 auto 16px' }}>
+              <TimerBar endTime={roundTimerEnd} color="purple" />
+            </div>
+          )}
           {isRace && (
             <div
               className="glass p-16 animate-fade-up"
@@ -497,9 +509,7 @@ export default function ChromaShiftGame({ roomState, myId, isHost = false, onGue
                 index={i}
                 isTarget={chromaState?.targetTileIndex === i}
                 isReveal={isReveal}
-                // Highlight the target during the 10s race too: without it the
-                // "find it too for half points" window gives no visual cue.
-                isWinner={(isReveal || isRace) && chromaState?.targetTileIndex === i}
+                isWinner={isReveal && chromaState?.targetTileIndex === i}
                 disabled={isReveal || iSolved}
                 baseGradient={chromaState?.baseGradient ?? ['#1e1b4b', '#312e81']}
                 targetGradient={chromaState?.targetGradient ?? ['#2e1065', '#4c1d95']}

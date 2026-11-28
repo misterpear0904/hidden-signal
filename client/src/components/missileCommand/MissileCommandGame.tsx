@@ -24,9 +24,11 @@ import type {
   MissileDesperationAction,
 } from '../../types/game';
 import { WORLD, TOP_RECT, BOTTOM_RECT, cellRect, BUILD_OPTIONS, BUILD_CATEGORIES, STATS, BUILDING_META, upgradeCostFor, sellRefundFor, rebuildCostFor, SELL_SECONDS, SHIELD_COVER_CELLS, SHIELD_HEAVY_COVER_CELLS, HEALER_COVER_CELLS, CORE_INCOME_FALLBACK, MAX_STOCK, BUILD_SECONDS, LOAD_SECONDS } from './config';
-import { visionOfTile, canSeeEnemyAtTile, type TileVision } from './fog';
+import { visionOfTile, type TileVision } from './fog';
 import MissileCommandStats from './MissileCommandStats';
 import { BUILD_ID } from '../../buildInfo';
+import { serverNow } from '../../utils/serverClock';
+import { missileElapsedSeconds } from './motion';
 
 interface Props {
   roomState: RoomState;
@@ -56,6 +58,7 @@ interface Flash { id: number; x: number; y: number; kind: string; expires: numbe
 type CoverCell = { gx: number; gy: number };
 
 let flashId = 0;
+const EMPTY_EXPLORED: Record<string, number> = {};
 
 // Normalized-x of the supply freighter at time `t` (mirrors the server's
 // shipXAt so both agree where the ship is). Module scope: used by both the
@@ -159,8 +162,9 @@ function coveredCells(gx: number, gy: number, range: number, cols: number, rows:
 // Late-game trees are big, and re-diffing all of them per frame is what
 // made long games lag.
 // Exported for render-cost benchmarks (motionPerf scratch suite).
-export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, topOwnerId, cols, rows, onFps }: {
+export const MotionLayer = memo(function MotionLayer({ missiles, snapshotAt, supplyShip, topOwnerId, cols, rows, onFps }: {
   missiles: MissileInFlight[];
+  snapshotAt?: number;
   supplyShip: { id: string; dir: number; fromX: number; toX: number; y: number; startAt: number; endAt: number } | null | undefined;
   topOwnerId: string;
   cols: number;
@@ -169,11 +173,12 @@ export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, top
 }) {
   const [, setFrame] = useState(0);
   const [flashes, setFlashes] = useState<Flash[]>([]);
-  const flashesLenRef = useRef(0);
   const prevMissilesRef = useRef<Map<string, MissileInFlight>>(new Map());
-  const snapRef = useRef<{ missiles: MissileInFlight[]; at: number }>({ missiles: [], at: Date.now() });
-  const shipSailingRef = useRef(false);
-  flashesLenRef.current = flashes.length;
+  // Capture the clock with the new positions, before rendering them. Ship
+  // updates must not rewind the elapsed time of an unchanged missile list.
+  const snapshot = useMemo(() => ({ missiles, at: snapshotAt ?? serverNow() }), [missiles, snapshotAt]);
+  const hasFlashes = flashes.length > 0;
+  const busy = missiles.length > 0 || hasFlashes || !!supplyShip;
 
   // ── Missile impact flash detection ──
   useEffect(() => {
@@ -186,18 +191,12 @@ export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, top
         const ownerSide = topOwnerId === m.ownerId ? 'top' : 'bottom';
         const enemySide = ownerSide === 'top' ? 'bottom' : 'top';
         const c = cellRect(enemySide, m.targetGx, m.targetGy, cols, rows);
-        fresh.push({ id: ++flashId, x: c.cx, y: c.cy, kind: m.launcherType, expires: Date.now() + 700 });
+        fresh.push({ id: ++flashId, x: c.cx, y: c.cy, kind: m.launcherType, expires: performance.now() + 700 });
       }
     }
     prevMissilesRef.current = nowMap;
-    if (fresh.length) setFlashes(f => [...f.slice(-14), ...fresh]);
+    if (fresh.length) setFlashes(f => [...f, ...fresh].slice(-24));
   }, [missiles, cols, rows, topOwnerId]);
-
-  // ── Snapshot missiles for smooth client-side interpolation ──
-  useEffect(() => {
-    snapRef.current = { missiles: (missiles ?? []).map(m => ({ ...m })), at: Date.now() };
-    shipSailingRef.current = !!supplyShip;
-  }, [missiles, supplyShip]);
 
   // ── Frame loop: drives missile interpolation + flash expiry ──
   // Idle-aware: when nothing on screen moves we stop rendering entirely (no
@@ -206,16 +205,18 @@ export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, top
   // half the React reconciliation cost of 60fps.
   // setFrame below re-renders ONLY this layer, not the whole board.
   const lastFrameRef = useRef(0);
-  // FPS sampling: counts raw rAF ticks (not throttled renders) per second
-  // and reports up for the HUD readout.
+  // Count rendered frames so the HUD reflects the actual capped cadence.
   const fpsFramesRef = useRef(0);
   const fpsTimeRef = useRef(0);
   useEffect(() => {
+    if (!busy) return;
+    fpsTimeRef.current = 0;
+    fpsFramesRef.current = 0;
     let raf = 0;
     const loop = (t: number) => {
       raf = requestAnimationFrame(loop);
-      const busy = snapRef.current.missiles.length > 0 || flashesLenRef.current > 0 || shipSailingRef.current;
-      if (!busy) return;
+      if (t - lastFrameRef.current < 33) return;
+      lastFrameRef.current = t;
       if (!fpsTimeRef.current) { fpsTimeRef.current = t; fpsFramesRef.current = 0; }
       fpsFramesRef.current++;
       if (t - fpsTimeRef.current >= 1000) {
@@ -223,35 +224,31 @@ export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, top
         fpsFramesRef.current = 0;
         fpsTimeRef.current = t;
       }
-      if (t - lastFrameRef.current < 33) return;
-      lastFrameRef.current = t;
       setFrame(f => f + 1);
-      if (flashesLenRef.current > 0) {
+      if (hasFlashes) {
         // No-op guard: filter() always returns a new array, which would
         // re-render every frame even when nothing expired.
         setFlashes(f => {
           if (!f.length) return f;
-          const n = f.filter(fl => fl.expires > Date.now());
+          const n = f.filter(fl => fl.expires > performance.now());
           return n.length === f.length ? f : n;
         });
       }
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [busy, hasFlashes, onFps]);
 
-  // Frame-fresh clock for motion. This render runs every rAF while anything
-  // moves, so Date.now() here is current-frame accurate (a 500ms-quantized
-  // slow clock would step every sprite twice per second).
-  const renderNow = Date.now();
+  const renderNow = serverNow();
+  const flashNow = performance.now();
 
   return (
     <>
       {/* Missiles in flight (interpolated, fanned by lane).
           Kept to 3 lean nodes each (trail, head, target) with no CSS
           animations so big scatter volleys stay smooth. */}
-      {(snapRef.current.missiles ?? []).map(m => {
-        const elapsed = Math.min(12, (renderNow - snapRef.current.at) / 1000);
+      {snapshot.missiles.map(m => {
+        const elapsed = missileElapsedSeconds(snapshot.at, m.deployAt, renderNow);
         const sx = m.currentX * WORLD, sy = m.currentY * WORLD;
         const tx = m.targetX * WORLD, ty = m.targetY * WORLD;
         const dx = tx - sx, dy = ty - sy;
@@ -265,11 +262,7 @@ export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, top
         const oy = (dx / d) * lane * 14;
         const px = sx + dx * t + ox, py = sy + dy * t + oy;
         const col = m.desperation ? '#f43f5e' : m.launcherType === 'single' ? '#fbbf24' : '#fb7185';
-        // NOTE: deployAt is stamped with the SERVER clock but `renderNow`
-        // is the CLIENT clock — skew can briefly misplace banked volleys,
-        // and "launch all" ripples launchers 300ms apart, so fresh
-        // missiles legitimately sit at their launcher until their wave
-        // deploys.
+        // Banked volleys hold here until their server-clock deployAt.
         // Fade out over the last 15% of the flight. Without this the
         // client reaches the target before the server's next 150ms tick
         // removes it, so the missile freezes on the tile for one tick and
@@ -305,7 +298,7 @@ export const MotionLayer = memo(function MotionLayer({ missiles, supplyShip, top
 
       {/* Impact flashes */}
       {flashes.map(f => (
-        <g key={f.id} opacity={Math.max(0, (f.expires - renderNow) / 700)} pointerEvents="none">
+        <g key={f.id} opacity={Math.max(0, (f.expires - flashNow) / 700)} pointerEvents="none">
           <circle cx={f.x} cy={f.y} r={44} fill={f.kind === 'single' ? '#fbbf24' : '#fb7185'} opacity={0.5} />
           <circle cx={f.x} cy={f.y} r={20} fill="#fff" opacity={0.8} />
           <text x={f.x} y={f.y} textAnchor="middle" dominantBaseline="central" fontSize={30}>💥</text>
@@ -335,6 +328,7 @@ const BuildingNode = memo(function BuildingNode({ b, sig, secKey, isMine, isSel,
   nowMs: number;
 }) {
   void sig; // compare-only (see areEqual below); render reads the props
+  void secKey;
   const meta = BUILDING_META[b.type];
   const r = cellRect(b.side, b.gx, b.gy, cols, rows);
   const hpPct = b.type === 'core' ? (b.coreHp! / b.maxCoreHp!) : (b.hp! / b.maxHp!);
@@ -512,24 +506,22 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   // One-time "desperation ready" tooltip (see effect + popup below).
   const [despTip, setDespTip] = useState(false);
   const despTipSeenRef = useRef(false);
+  const desperationReady = !!mc?.desperation?.[myId]?.unlocked && !mc?.desperation?.[myId]?.used;
   // Pop the tooltip the moment desperation unlocks (once per mount):
   // it points at the dock button and tapping it jumps straight into
   // aiming. Auto-hides after 9s; the dock button keeps pulsing anyway.
   useEffect(() => {
-    const d = mc?.desperation?.[myId];
-    if (d?.unlocked && !d?.used && !despTipSeenRef.current) {
+    if (desperationReady && !despTipSeenRef.current) {
       despTipSeenRef.current = true;
       setDespTip(true);
       const t = setTimeout(() => setDespTip(false), 9000);
       return () => clearTimeout(t);
     }
-    // No deps would cancel the 9s hide timer after EVERY render — with the
-    // slim mc-tick merging at 4Hz the tooltip then never auto-hides.
-  }, [mc, myId]);
+  }, [desperationReady]);
   // Aiming started (or strike spent) — tooltip has served its purpose.
   useEffect(() => {
-    if (targetDesperation) setDespTip(false);
-  }, [targetDesperation]);
+    if (targetDesperation || !desperationReady) setDespTip(false);
+  }, [targetDesperation, desperationReady]);
   const [dockVertical, setDockVertical] = useState(true);
   // Low-FX mode: strips decorative rendering game-wide (coverage hex
   // overlays, glow filters, beam particles, pulse SMIL) for smoothness on
@@ -549,6 +541,9 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   const [lowFx, setLowFx] = useState(weakDevice);
   // A hold is an alternative to the same single-tap build action.
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const popupOpenedAtRef = useRef(0);
+  const popupOpenedByTouchRef = useRef(false);
+  const lastMapTapAtRef = useRef(0);
   const LONG_PRESS_MS = 262; // ms to hold for build menu (25% under the old 350ms so it opens faster)
   const fullscreenSupported = typeof document !== 'undefined' &&
     (document.fullscreenEnabled || (document as unknown as { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled);
@@ -562,9 +557,9 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   // below ticks itself while missiles/flashes/ship move, so without this
   // every countdown freezes whenever the sky is empty. Low-FX halves the
   // cadence — countdowns go 1Hz instead of 2Hz, worth it on weak GPUs.
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [nowTick, setNowTick] = useState(() => serverNow());
   useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), lowFx ? 1000 : 500);
+    const id = setInterval(() => setNowTick(serverNow()), lowFx ? 1000 : 500);
     return () => clearInterval(id);
   }, [lowFx]);
   // ── Perf readout: render FPS (from the motion layer, ~1/sec while busy)
@@ -671,13 +666,6 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
     const t = setTimeout(() => setSupplyToast(null), 4500);
     return () => clearTimeout(t);
   }, [supplyToast]);
-
-  // Fog: an open enemy panel is a live feed — close it the moment vision
-  // lapses, or it keeps streaming HP/stats through the fog.
-  useEffect(() => {
-    if (!selected || selected.ownerId === myId) return;
-    if (fogOfWar && visionOf(selected.gx, selected.gy) !== 'live') setSelectedId(null);
-  });
 
   // ── Fullscreen state tracking ──
   useEffect(() => {
@@ -825,8 +813,7 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   const isTargeting = targetLauncherId !== null || targetType !== null || targetDesperation || keepFireArmed;
   // Fog of war
   const fogOfWar = mc?.fogOfWar ?? false;
-  const getExplored = (pid: string) => (fogOfWar && mc?.exploredTiles) ? (mc.exploredTiles[pid] ?? {}) : {};
-  const myExplored = myId ? getExplored(myId) : {};
+  const myExplored = (fogOfWar && myId && mc?.exploredTiles?.[myId]) || EMPTY_EXPLORED;
   // Fog layer rebuilt when the explored set changes or the 500ms UI clock
   // ticks (fog reveals lapse) — 91 cells × 2 rects is the single biggest
   // node count in the whole SVG.
@@ -844,7 +831,8 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
       const v = myExplored[`${gx},${gy}`];
       if (v === undefined) { hidden.push({ gx, gy }); continue; }
       if (v === 0 || v > t) continue; // live — no fog at all
-      remembered.push({ gx, gy });    // -1 / lapsed
+      if (mc?.fogHistory) remembered.push({ gx, gy });
+      else hidden.push({ gx, gy });
     }
     if (!hidden.length && !remembered.length) return null;
     const wash = (cells: Array<{ gx: number; gy: number }>, fill: string, opacity: number) =>
@@ -864,7 +852,7 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
         {wash(remembered, 'rgba(70,84,104,0.5)', 0.8)}
       </g>
     );
-  }, [fogOfWar, mySide, myExplored, cols, rows, nowTick]);
+  }, [fogOfWar, mySide, myExplored, cols, rows, nowTick, mc?.fogHistory]);
   // ── ─
   // Per-tile vision map, precomputed once per explored-set / UI-clock change.
   // This replaces per-render N× `${gx},${gy}` string building + dictionary
@@ -878,6 +866,13 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
     }
     return map;
   }, [fogOfWar, myExplored, nowTick, mc?.fogHistory]);
+  // Close enemy inspection as soon as live vision lapses.
+  useEffect(() => {
+    if (!selected || selected.ownerId === myId) return;
+    if (visionOfTile(myExplored, { fogOfWar, fogHistory: mc?.fogHistory ?? false, now: nowTick }, selected.gx, selected.gy) !== 'live') {
+      setSelectedId(null);
+    }
+  }, [selected, myId, myExplored, fogOfWar, mc?.fogHistory, nowTick]);
   // Loading guard sits BELOW every hook above (returning earlier would change
   // the hook count between renders and crash React once state arrives).
   if (!mc) {
@@ -891,7 +886,6 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   const now = nowTick;
   // Vision state of an enemy tile — pure helpers in ./fog (unit-tested).
   // exploredTiles encoding: 0 = permanent, -1 = remembered, >0 = expiry ms
-  const fogHistory = mc.fogHistory ?? false;
   // Map lookups (precomputed above the guard) instead of N re-derivations.
   const visionOf = (gx: number, gy: number): TileVision =>
     fogOfWar ? (visionByTile.get(`${gx},${gy}`) ?? 'hidden') : 'live';
@@ -902,8 +896,10 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
 
   // ── View transform ──
   const vbW = WORLD / zoom, vbH = WORLD / zoom;
-  const vbX = Math.max(WORLD - 10 - vbW, Math.min(10, center.x - vbW / 2));
-  const vbY = Math.max(WORLD - 10 - vbH, Math.min(10, center.y - vbH / 2));
+  const clampViewOrigin = (center: number, size: number) =>
+    Math.max(Math.min(10, WORLD - 10 - size), Math.min(Math.max(10, WORLD - 10 - size), center - size / 2));
+  const vbX = clampViewOrigin(center.x, vbW);
+  const vbY = clampViewOrigin(center.y, vbH);
   const clampZoom = (z: number) => Math.max(0.6, Math.min(3, z));
 
   // Letterbox-aware: SVG uses meet-fit, so content may not fill the element.
@@ -936,7 +932,7 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
     // whoever taps first. Generous radius — it's a small moving target.
     const freighter = mc?.supplyShip;
     if (freighter) {
-      const sp = shipPosAt(freighter, Date.now());
+      const sp = shipPosAt(freighter, serverNow());
       if (Math.hypot(wx - sp.x, wy - sp.y) < 55) {
         onClaimSupplyShip();
         return;
@@ -1006,8 +1002,6 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   // (Slow devices paint late, so the window covers the open *plus* the
   // first paint — not just the state change.)
   const POPUP_ARM_MS = 600;
-  const popupOpenedAtRef = useRef(0);
-  const popupOpenedByTouchRef = useRef(false);
   const popupArmed = () => !popupOpenedByTouchRef.current || (Date.now() - popupOpenedAtRef.current >= POPUP_ARM_MS);
   const markPopupOpened = (isTouch: boolean = false) => {
     popupOpenedAtRef.current = Date.now();
@@ -1017,7 +1011,6 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
   // gets the same treatment — a bounce right after a map tap must not
   // start a missile build. Shorter window than popups (300ms): dock taps
   // often legitimately follow map taps (fire, then queue the next load).
-  const lastMapTapAtRef = useRef(0);
   const dockArmed = () => Date.now() - lastMapTapAtRef.current >= 300;
 
   // ── Pointer gestures: 1-finger tap/drag-pan, 2-finger pinch ──
@@ -1112,19 +1105,20 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
     // runs ~60x/sec while panning. The layout can't change mid-gesture.
     const rect = g.rect ?? svg?.getBoundingClientRect() ?? undefined;
     if (!g.rect && rect) g.rect = rect;
+    const scale = rect ? Math.min(rect.width / vbW, rect.height / vbH) || 1 : 1;
     if (g.pointers.size === 2) {
       const [a, b] = [...g.pointers.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (g.pinchDist > 0) setZoom(clampZoom((g.pinchZoom * d) / g.pinchDist));
       if (rect) {
         const dx = (e.clientX - prevX) / 2, dy = (e.clientY - prevY) / 2;
-        setCenter(c => ({ x: c.x - (dx / rect.width) * vbW, y: c.y - (dy / rect.height) * vbH }));
+        setCenter(c => ({ x: c.x - dx / scale, y: c.y - dy / scale }));
       }
       return;
     }
     if (p.moved && rect) {
       const dx = e.clientX - prevX, dy = e.clientY - prevY;
-      setCenter(c => ({ x: c.x - (dx / rect.width) * vbW, y: c.y - (dy / rect.height) * vbH }));
+      setCenter(c => ({ x: c.x - dx / scale, y: c.y - dy / scale }));
     }
   }
   function onPointerUp(e: React.PointerEvent) {
@@ -1619,6 +1613,7 @@ function MissileCommandGameBase({ roomState, myId, isHost, onBuild, onUpgrade, o
               re-renders on state broadcasts / slow ticks. */}
           <MotionLayer
             missiles={mc.missiles ?? []}
+            snapshotAt={mc.lastEconomyTick}
             supplyShip={mc.supplyShip}
             topOwnerId={mc.sides.top}
             cols={cols}
@@ -2298,7 +2293,7 @@ function BuildingPanel({ b, isMine, myResources, upgradeCost, coreIncome, pendin
       : 'plus of 5 squares — HIGHEST total damage, best shield-breaker';
     const stock = b.stock ?? 0;
     const maxStock = b.maxStock ?? MAX_STOCK;
-    const loading = (b.loadingUntil ?? 0) > Date.now();
+    const loading = (b.loadingUntil ?? 0) > serverNow();
     rows.push(['📦 Stockpile', `${'●'.repeat(stock)}${'○'.repeat(Math.max(0, maxStock - stock))} ${stock}/${maxStock} loaded${loading ? ' (+1 building…)' : ''}`]);
     rows.push(['🚀 Missile', `${b.launcherType} — ${b.missileDamage} dmg / ${b.missileCost}cr each`]);
     rows.push(['💥 Blast', blastTxt]);
@@ -2311,14 +2306,14 @@ function BuildingPanel({ b, isMine, myResources, upgradeCost, coreIncome, pendin
     rows.push(['💚 Regen', `+${b.coreRegenPerSec}/s (slow — keep shields up!)`]);
   }
   const loadUntil = (b.loadingUntil ?? 0);
-  const loading = b.type === 'launcher' && loadUntil > Date.now();
-  const loadSecsLeft = loading ? Math.max(0, (loadUntil - Date.now()) / 1000) : 0;
-  const loadPct = loading ? Math.min(1, Math.max(0, 1 - (loadUntil - Date.now()) / (LOAD_SECONDS * 1000))) : 0;
+  const loading = b.type === 'launcher' && loadUntil > serverNow();
+  const loadSecsLeft = loading ? Math.max(0, (loadUntil - serverNow()) / 1000) : 0;
+  const loadPct = loading ? Math.min(1, Math.max(0, 1 - (loadUntil - serverNow()) / (LOAD_SECONDS * 1000))) : 0;
   const stock = b.stock ?? 0;
   const maxStock = b.maxStock ?? MAX_STOCK;
   const stockFull = stock >= maxStock;
   const broke = myResources < (b.missileCost ?? 0);
-  const upSecs = pendingUp ? Math.max(0, (pendingUp.completeAt - Date.now()) / 1000) : 0;
+  const upSecs = pendingUp ? Math.max(0, (pendingUp.completeAt - serverNow()) / 1000) : 0;
   const nextUpSecs = b.level < 5 ? (BUILD_SECONDS[b.level + 1] ?? 5) : 0;
   return (
     <div>
@@ -2348,7 +2343,7 @@ function BuildingPanel({ b, isMine, myResources, upgradeCost, coreIncome, pendin
           <div style={{ marginBottom: 8, padding: '10px 12px', background: 'rgba(251,191,36,0.08)', border: '1px solid rgba(251,191,36,0.4)', borderRadius: 'var(--radius-md)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: '0.85rem', marginBottom: 6 }}>
               <span>💰 Demolishing… +{pendingSell.refund ?? sellRefundFor(b)}cr</span>
-              <span>{Math.max(0, (pendingSell.completeAt - Date.now()) / 1000).toFixed(0)}s</span>
+              <span>{Math.max(0, (pendingSell.completeAt - serverNow()) / 1000).toFixed(0)}s</span>
             </div>
             <button type="button" onClick={onCancelSell}
               style={{ width: '100%', padding: '8px', borderRadius: 8, fontWeight: 800, fontSize: '0.8rem', color: '#fff', background: 'rgba(255,255,255,0.06)', border: '1px solid var(--border)' }}>

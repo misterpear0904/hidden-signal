@@ -110,7 +110,7 @@ import {
   BLUFF_BET_SEC_VALUE,
 } from './gameManager.js';
 // Fog redaction lives in the silo'd game module (not the wrapper layer).
-import { filterMissileStateForPlayer, mcTickPayload, mcDynSnapshot, mcPendingDiffCount } from './missileCommand.js';
+import { filterMissileStateForPlayer, filterMissileTickForPlayer, mcTickPayload, mcDynSnapshot, mcPendingDiffCount } from './missileCommand.js';
 
 // CORS: production requires CLIENT_ORIGIN to be set to your frontend URL
 // (e.g., https://hidden-signal-client.onrender.com).
@@ -559,8 +559,9 @@ function roomPublicState(room, forPlayerId = null) {
 
   return {
     code: room.code,
+    serverTime: Date.now(),
     selectedGameId: room.selectedGameId || 'hidden-signal',
-    chromaOptions: room.chromaOptions || { difficulty: 'easy', fairPoints: true, extremeMode: false },
+    chromaOptions: room.chromaOptions || { difficulty: 'easy', fairPoints: true, extremeMode: false, colorShift: 'medium' },
     territoryOptions: room.territoryOptions || { extremeMode: false },
     liarOptions: room.liarOptions || { extremeMode: false },
     missileCommandOptions: room.missileCommandOptions || { startingResources: 200, fogOfWar: true, fogHistory: false, supplyShip: false, aiOpponent: false, aiDifficulty: 'hard', aiType: 'balanced' },
@@ -643,7 +644,7 @@ function sendMcTick(room, now) {
   if (!room.mcDyn) room.mcDyn = mcDynSnapshot(st);
   const payload = mcTickPayload(st, now, room.mcDyn);
   for (const player of room.players) {
-    io.sockets.sockets.get(player.id)?.emit('mc-tick', payload);
+    io.sockets.sockets.get(player.id)?.emit('mc-tick', filterMissileTickForPlayer(payload, st, player.id, now));
   }
 }
 

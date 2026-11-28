@@ -2,7 +2,7 @@
 // The server sends tiny high-frequency frames between full room-states;
 // applyMissileTick patches only the volatile parts onto the current state.
 import { describe, it, expect } from 'vitest';
-import { applyMissileTick, type MissileTickPayload } from './mcTick';
+import { applyMissileTick } from './mcTick';
 import type { RoomState } from '../../types/game';
 
 const roomState = (mc: Record<string, unknown> = {}): RoomState => ({
@@ -24,10 +24,12 @@ describe('applyMissileTick', () => {
   it('replaces the missile list and keeps other state intact', () => {
     const rs = roomState({ missiles: [{ id: 'gone' }] as never });
     const out = applyMissileTick(rs, {
+      t: 123456,
       m: [{ id: 'm1', ownerId: 'p1', launcherId: null as never, launcherType: 'single' }] as never,
     });
     const mc = out.missileCommandState!;
     expect(mc.missiles).toHaveLength(1);
+    expect(mc.lastEconomyTick).toBe(123456);
     expect((mc.missiles![0] as { id: string }).id).toBe('m1');
     expect(mc.buildings.core_top).toBe(rs.missileCommandState!.buildings.core_top);
   });
@@ -67,5 +69,24 @@ describe('applyMissileTick', () => {
   it('tolerates a state without missile data', () => {
     const rarity = { phase: 'lobby', missileCommandState: null } as unknown as RoomState;
     expect(applyMissileTick(rarity, { m: [] as never })).toBe(rarity);
+  });
+
+  it('preserves references for identical values, empty patches, and unknown buildings', () => {
+    const rs = roomState();
+    expect(applyMissileTick(rs, {
+      m: [], res: { p1: 200 }, sh: null,
+      bd: { shield1: { s: 100, ht: null }, core_top: {}, ghost: { s: 1 } },
+    })).toBe(rs);
+  });
+
+  it('clones only changed buildings and does not mutate previous state', () => {
+    const rs = roomState();
+    const out = applyMissileTick(rs, {
+      res: { p1: 201, p2: 202 }, bd: { shield1: { s: 101 }, core_top: { c: 4000 } },
+    });
+    expect(out.missileCommandState!.buildings.core_top).toBe(rs.missileCommandState!.buildings.core_top);
+    expect(rs.missileCommandState!.buildings.shield1.shieldHp).toBe(100);
+    expect(rs.missileCommandState!.resources).toEqual({ p1: 200, p2: 200 });
+    expect(out.missileCommandState!.resources).toEqual({ p1: 201, p2: 202 });
   });
 });

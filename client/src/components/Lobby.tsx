@@ -74,7 +74,8 @@ export default function Lobby({ roomState, myId, connected = true, connectionSta
     ? 'Missile Command is a 1v1 duel — exactly 2 players required (or 1 with AI Opponent ON)'
     : null;
 
-  const chromaOptions = roomState.chromaOptions || { difficulty: 'easy', playerDifficulties: {}, fairPoints: true, extremeMode: false };
+  const chromaOptions = roomState.chromaOptions || { difficulty: 'easy', playerDifficulties: {}, fairPoints: true, extremeMode: false, colorShift: 'medium' as const };
+  const chromaColorShift = chromaOptions.colorShift || 'medium';
   const territoryOptions = roomState.territoryOptions || { extremeMode: false };
   const missileCommandOptions = roomState.missileCommandOptions || { startingResources: 200, fogOfWar: true, fogHistory: false, supplyShip: false, aiOpponent: false, aiDifficulty: 'hard', aiType: 'balanced' };
   const myDifficulty = chromaOptions.playerDifficulties?.[myId] || 'easy';
@@ -342,6 +343,56 @@ export default function Lobby({ roomState, myId, connected = true, connectionSta
                   );
                 })}
               </div>
+            </div>
+
+            {/* Color Change Size Host Selector */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '14px 16px', background: 'rgba(255,255,255,0.03)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border)', marginBottom: 12 }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
+                  🎨 Color Change Size
+                </div>
+                <div className="text-xs text-muted" style={{ marginTop: 2 }}>
+                  {chromaColorShift === 'small'
+                    ? 'Small: Subtle color shift — much harder to spot'
+                    : chromaColorShift === 'large'
+                    ? 'Large: High-contrast color shift — easier to spot'
+                    : 'Medium: Standard color shift'}
+                </div>
+              </div>
+
+              {isHost ? (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {(['small', 'medium', 'large'] as const).map((size) => {
+                    const active = chromaColorShift === size;
+                    return (
+                      <button
+                        key={size}
+                        type="button"
+                        id={`color-shift-${size}`}
+                        onClick={() => onUpdateChromaOptions({ colorShift: size })}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: 'var(--radius-full)',
+                          background: active ? 'var(--cyan-400)' : 'rgba(255,255,255,0.08)',
+                          color: active ? '#000' : 'var(--text-muted)',
+                          fontWeight: 700,
+                          fontSize: '0.78rem',
+                          textTransform: 'capitalize',
+                          border: 'none',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s',
+                        }}
+                      >
+                        {size}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="badge badge-cyan" style={{ textTransform: 'capitalize' }}>
+                  {chromaColorShift} (Host Setting)
+                </span>
+              )}
             </div>
 
             {/* Fair Points Host Toggle */}

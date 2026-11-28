@@ -24,7 +24,7 @@ export interface MissileTickBuildingDyn {
 }
 
 export interface MissileTickPayload {
-  t?: number; // server clock (ms) — informational
+  t?: number; // simulation snapshot time in server epoch milliseconds
   m?: MissileInFlight[]; // full list of missiles in flight (rounded floats)
   res?: Record<string, number>; // floored resources, only changed players
   bd?: Record<string, MissileTickBuildingDyn>; // only buildings that changed
@@ -37,33 +37,41 @@ export function applyMissileTick(prev: RoomState, payload: MissileTickPayload): 
   let nextMc: typeof mc | null = null;
   const dirty = () => { nextMc = nextMc ?? { ...mc }; return nextMc; };
 
-  if (payload.m) (dirty()).missiles = payload.m;
-  if (payload.res) {
+  if (payload.m && (payload.m.length > 0 || mc.missiles?.length)) {
     const n = dirty();
-    n.resources = { ...mc.resources, ...payload.res };
+    n.missiles = payload.m;
+    if (Number.isFinite(payload.t)) n.lastEconomyTick = payload.t!;
+  }
+  if (payload.res) {
+    for (const [id, value] of Object.entries(payload.res)) {
+      if (mc.resources[id] === value) continue;
+      const n = dirty();
+      if (n.resources === mc.resources) n.resources = { ...mc.resources };
+      n.resources[id] = value;
+    }
   }
   if (payload.bd && Object.keys(payload.bd).length > 0) {
-    const buildings = { ...(mc.buildings ?? {}) };
-    let changed = false;
+    let buildings = mc.buildings;
     for (const [id, patch] of Object.entries(payload.bd)) {
       const b = buildings[id];
       if (!b) continue; // unknown id (e.g. fog-filtered or stale) — ignore
-      const p = patch as Partial<MissileInFlight & MissileTickBuildingDyn & { lu: number }>;
-      const nb: typeof b = { ...b };
-      if (p.s !== undefined) nb.shieldHp = p.s;
-      if (p.c !== undefined) nb.coreHp = p.c;
-      if (p.st !== undefined) nb.stock = p.st;
-      if (p.lu !== undefined) nb.loadingUntil = p.lu;
-      if (patch.ht !== undefined) nb.healTargetId = patch.ht;
-      if (nb !== b) { buildings[id] = nb; changed = true; }
+      const updates: Partial<typeof b> = {};
+      if (patch.s !== undefined && patch.s !== b.shieldHp) updates.shieldHp = patch.s;
+      if (patch.c !== undefined && patch.c !== b.coreHp) updates.coreHp = patch.c;
+      if (patch.st !== undefined && patch.st !== b.stock) updates.stock = patch.st;
+      if (patch.lu !== undefined && patch.lu !== b.loadingUntil) updates.loadingUntil = patch.lu;
+      if (patch.ht !== undefined && patch.ht !== b.healTargetId) updates.healTargetId = patch.ht;
+      if (Object.keys(updates).length === 0) continue;
+      if (buildings === mc.buildings) buildings = { ...buildings };
+      buildings[id] = { ...b, ...updates };
     }
     // Only dirt() when a field actually changed, so no-op frames keep the
     // mc object identity stable (ups counter + memos skip re-renders).
-    if (changed) nextMc = { ...nextMc ?? mc, buildings };
+    if (buildings !== mc.buildings) dirty().buildings = buildings;
   }
 
   // Supply ship presence flips: at sea (object) or sailed off (null).
-  if (payload.sh !== undefined) {
+  if (payload.sh !== undefined && !(payload.sh === null && mc.supplyShip == null)) {
     const next = dirty();
     next.supplyShip = payload.sh === null ? null : (next.supplyShip
       ? { ...next.supplyShip, ...payload.sh } as typeof next.supplyShip

@@ -29,6 +29,7 @@ export interface ChromaOptions {
   playerDifficulties: Record<string, 'easy' | 'medium' | 'hard'>;
   fairPoints: boolean;
   extremeMode: boolean;
+  colorShift?: 'small' | 'medium' | 'large';
 }
 
 export interface TerritoryOptions {
@@ -454,6 +455,7 @@ export interface BluffGameState {
 }
 
 export interface RoomState {
+  serverTime?: number; // server epoch when this full snapshot was serialized
   code: string;
   hostId?: string | null;
   selectedGameId: string;

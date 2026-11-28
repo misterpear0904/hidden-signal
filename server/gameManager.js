@@ -75,6 +75,27 @@ const TARGET_GRADIENT_PALETTES = [
   ['#0f172a', '#1e293b'], // Subtle Deep Slate
 ];
 
+// High-contrast complementary targets paired 1:1 with BASE_GRADIENT_PALETTES
+// when the host selects 'large' color shift.
+const LARGE_TARGET_GRADIENT_PALETTES = [
+  ['#d97706', '#fbbf24'], // Indigo -> Bright Amber
+  ['#be185d', '#f472b6'], // Emerald -> Bright Pink
+  ['#0284c7', '#38bdf8'], // Amber -> Bright Sky
+  ['#059669', '#34d399'], // Rose -> Bright Emerald
+  ['#ea580c', '#fb923c'], // Blue -> Bright Orange
+];
+
+function lerpHex(hexA, hexB, t) {
+  const a = parseInt(hexA.slice(1), 16);
+  const b = parseInt(hexB.slice(1), 16);
+  const ar = (a >> 16) & 0xff, ag = (a >> 8) & 0xff, ab = a & 0xff;
+  const br = (b >> 16) & 0xff, bg = (b >> 8) & 0xff, bb = b & 0xff;
+  const r = Math.round(ar + (br - ar) * t);
+  const g = Math.round(ag + (bg - ag) * t);
+  const bl = Math.round(ab + (bb - ab) * t);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1)}`;
+}
+
 export function createRoom(hostId, hostName) {
   let code;
   do { code = generateRoomCode(); } while (rooms.has(code));
@@ -83,7 +104,7 @@ export function createRoom(hostId, hostName) {
   const room = {
     code,
     selectedGameId: 'hidden-signal',
-    chromaOptions: { difficulty: 'easy', playerDifficulties: {}, fairPoints: true, extremeMode: false },
+    chromaOptions: { difficulty: 'easy', playerDifficulties: {}, fairPoints: true, extremeMode: false, colorShift: 'medium' },
     territoryOptions: { extremeMode: false },
     liarOptions: { extremeMode: false },
     missileCommandOptions: { startingResources: MISSILE_CONFIG.startingResources, fogOfWar: true, fogHistory: false, supplyShip: false, aiOpponent: false, aiDifficulty: 'hard', aiType: 'balanced' },
@@ -209,6 +230,9 @@ export function updateChromaOptions(code, options) {
   }
   if (typeof options.fairPoints === 'boolean') next.fairPoints = options.fairPoints;
   if (typeof options.extremeMode === 'boolean') next.extremeMode = options.extremeMode;
+  if (typeof options.colorShift === 'string' && ['small', 'medium', 'large'].includes(options.colorShift)) {
+    next.colorShift = options.colorShift;
+  }
   room.chromaOptions = next;
   room.lastActivityMs = Date.now();
   return room;
@@ -497,13 +521,24 @@ function startChromaRound(room) {
   const targetTileIndex = Math.floor(Math.random() * totalTiles);
   const baseIndex = (room.round - 1) % BASE_GRADIENT_PALETTES.length;
   const targetIndex = (room.round * 2 + 1) % TARGET_GRADIENT_PALETTES.length;
+  const baseGradient = BASE_GRADIENT_PALETTES[baseIndex];
+  const colorShift = room.chromaOptions?.colorShift || 'medium';
+  let targetGradient = TARGET_GRADIENT_PALETTES[targetIndex];
+  if (colorShift === 'small') {
+    targetGradient = [
+      lerpHex(baseGradient[0], targetGradient[0], 0.35),
+      lerpHex(baseGradient[1], targetGradient[1], 0.35),
+    ];
+  } else if (colorShift === 'large') {
+    targetGradient = LARGE_TARGET_GRADIENT_PALETTES[baseIndex];
+  }
   const shiftDurationSec = 60 + Math.floor(Math.random() * 61); // 60s to 120s
   const now = Date.now();
 
   room.chromaState = {
     targetTileIndex,
-    baseGradient: BASE_GRADIENT_PALETTES[baseIndex],
-    targetGradient: TARGET_GRADIENT_PALETTES[targetIndex],
+    baseGradient,
+    targetGradient,
     roundWinnerId: null,
     roundWinnerName: null,
     pointsAwarded: 0,
