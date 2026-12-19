@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useCallback } from 'react';
 import './index.css';
 import { useSocket, type GuessData } from './hooks/useSocket';
 import { useVersionCheck } from './hooks/useVersionCheck';
-import type { ChromaOptions, TerritoryOptions, LiarOptions, BluffAction, MissileBuildAction, MissileLaunchAction, MissileTypeLaunchAction, MissileLoadAction, MissileKeepFireAction, MissileDesperationAction, MissileCommandOptions } from './types/game';
+import type { ChromaOptions, TerritoryOptions, LiarOptions, ZeroHourOptions, CriticalMassOptions, DeadDropOptions, BluffAction, MissileBuildAction, MissileLaunchAction, MissileTypeLaunchAction, MissileLoadAction, MissileKeepFireAction, MissileDesperationAction, MissileCommandOptions } from './types/game';
 import { TOTAL_ROUNDS } from './constants';
 import ErrorBoundary from './components/ErrorBoundary';
 import LandingPage from './components/LandingPage';
@@ -24,6 +24,9 @@ const LiarBidPhase = lazy(() => import('./components/LiarBidPhase'));
 const LiarRevealPhase = lazy(() => import('./components/LiarRevealPhase'));
 const BluffBetPhase = lazy(() => import('./components/BluffBetPhase'));
 const BluffRevealPhase = lazy(() => import('./components/BluffRevealPhase'));
+const ZeroHourGame = lazy(() => import('./components/ZeroHourGame'));
+const CriticalMassGame = lazy(() => import('./components/CriticalMassGame'));
+const DeadDropGame = lazy(() => import('./components/DeadDropGame'));
 const MissileCommandGame = lazy(() => import('./components/missileCommand/MissileCommandGame'));
 import RoomExpired from './components/RoomExpired';
 import RestoreChoice from './components/RestoreChoice';
@@ -72,6 +75,17 @@ export default function App() {
     updateChromaOptions,
     updateTerritoryOptions,
     updateLiarOptions,
+    updateZeroHourOptions,
+    updateCriticalMassOptions,
+    updateDeadDropOptions,
+    submitZeroHourLock,
+    sendZeroHourPulse,
+    nextZeroHourRound,
+    submitCriticalMassMove,
+    finishCriticalMass,
+    submitDeadDropBluff,
+    submitDeadDropPick,
+    nextDeadDropRound,
     setPlayerDifficulty,
     submitChromaGuess,
     nextChromaRound,
@@ -142,6 +156,27 @@ export default function App() {
   const handleUpdateChromaOptions = useCallback((options: Partial<ChromaOptions>) => { if (roomCode) updateChromaOptions(roomCode, options); }, [roomCode, updateChromaOptions]);
   const handleUpdateTerritoryOptions = useCallback((options: Partial<TerritoryOptions>) => { if (roomCode) updateTerritoryOptions(roomCode, options); }, [roomCode, updateTerritoryOptions]);
   const handleUpdateLiarOptions = useCallback((options: Partial<LiarOptions>) => { if (roomCode) updateLiarOptions(roomCode, options); }, [roomCode, updateLiarOptions]);
+  const handleUpdateZeroHourOptions = useCallback((options: Partial<ZeroHourOptions>) => { if (roomCode) updateZeroHourOptions(roomCode, options); }, [roomCode, updateZeroHourOptions]);
+  const handleUpdateCriticalMassOptions = useCallback((options: Partial<CriticalMassOptions>) => { if (roomCode) updateCriticalMassOptions(roomCode, options); }, [roomCode, updateCriticalMassOptions]);
+  const handleUpdateDeadDropOptions = useCallback((options: Partial<DeadDropOptions>) => { if (roomCode) updateDeadDropOptions(roomCode, options); }, [roomCode, updateDeadDropOptions]);
+  const handleZeroHourLock = useCallback(() => (
+    roomCode ? submitZeroHourLock(roomCode) : Promise.resolve({ ok: false, error: 'Not in a room' })
+  ), [roomCode, submitZeroHourLock]);
+  const handleZeroHourPulse = useCallback(() => (
+    roomCode ? sendZeroHourPulse(roomCode) : Promise.resolve({ ok: false, error: 'Not in a room' })
+  ), [roomCode, sendZeroHourPulse]);
+  const handleNextZeroHourRound = useCallback(() => { if (roomCode) nextZeroHourRound(roomCode); }, [roomCode, nextZeroHourRound]);
+  const handleCriticalMassMove = useCallback((row: number, col: number) => (
+    roomCode ? submitCriticalMassMove(roomCode, row, col) : Promise.resolve({ ok: false, error: 'Not in a room' })
+  ), [roomCode, submitCriticalMassMove]);
+  const handleFinishCriticalMass = useCallback(() => { if (roomCode) finishCriticalMass(roomCode); }, [roomCode, finishCriticalMass]);
+  const handleDeadDropBluff = useCallback((vaultId: string | null, ready: boolean) => (
+    roomCode ? submitDeadDropBluff(roomCode, vaultId, ready) : Promise.resolve({ ok: false, error: 'Not in a room' })
+  ), [roomCode, submitDeadDropBluff]);
+  const handleDeadDropPick = useCallback((vaultId: string, action: 'loot' | 'trap') => (
+    roomCode ? submitDeadDropPick(roomCode, vaultId, action) : Promise.resolve({ ok: false, error: 'Not in a room' })
+  ), [roomCode, submitDeadDropPick]);
+  const handleNextDeadDropRound = useCallback(() => { if (roomCode) nextDeadDropRound(roomCode); }, [roomCode, nextDeadDropRound]);
   const handleSetPlayerDifficulty = useCallback((diff: 'easy' | 'medium' | 'hard') => { if (roomCode) setPlayerDifficulty(roomCode, diff); }, [roomCode, setPlayerDifficulty]);
   const handleStartGame = useCallback(async () => { if (roomCode) await startGame(roomCode); }, [roomCode, startGame]);
   const handleGuessChromaTile = useCallback((tileIndex: number) => (
@@ -284,6 +319,9 @@ export default function App() {
             onUpdateChromaOptions={handleUpdateChromaOptions}
             onUpdateTerritoryOptions={handleUpdateTerritoryOptions}
             onUpdateLiarOptions={handleUpdateLiarOptions}
+            onUpdateZeroHourOptions={handleUpdateZeroHourOptions}
+            onUpdateCriticalMassOptions={handleUpdateCriticalMassOptions}
+            onUpdateDeadDropOptions={handleUpdateDeadDropOptions}
             onUpdateMissileCommandOptions={handleUpdateMissileCommandOptions}
             onSetPlayerDifficulty={handleSetPlayerDifficulty}
             onKickPlayer={handleKickPlayer}
@@ -393,6 +431,47 @@ export default function App() {
             isHost={isHost}
             isLastRound={isLastRound}
             onNextRound={handleNextBluffRound}
+          />
+        );
+
+      case 'zero-hour-play':
+      case 'zero-hour-reveal':
+        return (
+          <ZeroHourGame
+            roomState={roomState}
+            myId={myId}
+            isHost={isHost}
+            isLastRound={isLastRound}
+            onLock={handleZeroHourLock}
+            onFakePulse={handleZeroHourPulse}
+            onNextRound={handleNextZeroHourRound}
+          />
+        );
+
+      case 'critical-mass-play':
+      case 'critical-mass-reveal':
+        return (
+          <CriticalMassGame
+            roomState={roomState}
+            myId={myId}
+            isHost={isHost}
+            onMove={handleCriticalMassMove}
+            onFinish={handleFinishCriticalMass}
+          />
+        );
+
+      case 'dead-drop-bluff':
+      case 'dead-drop-pick':
+      case 'dead-drop-reveal':
+        return (
+          <DeadDropGame
+            roomState={roomState}
+            myId={myId}
+            isHost={isHost}
+            isLastRound={isLastRound}
+            onBluff={handleDeadDropBluff}
+            onPick={handleDeadDropPick}
+            onNextRound={handleNextDeadDropRound}
           />
         );
 

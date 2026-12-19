@@ -20,6 +20,13 @@ export type GamePhase =
   | 'liar-reveal'
   | 'bluff-bet'
   | 'bluff-reveal'
+  | 'zero-hour-play'
+  | 'zero-hour-reveal'
+  | 'critical-mass-play'
+  | 'critical-mass-reveal'
+  | 'dead-drop-bluff'
+  | 'dead-drop-pick'
+  | 'dead-drop-reveal'
   | 'missile-command-build'
   | 'missile-command-play'
   | 'missile-command-end';
@@ -38,6 +45,152 @@ export interface TerritoryOptions {
 
 export interface LiarOptions {
   extremeMode: boolean;
+}
+
+// ─── Zero Hour Types ──────────────────────────────────────
+export interface ZeroHourOptions {
+  extremeMode: boolean;
+}
+
+export interface ZeroHourPulse {
+  id: string;
+  at: number;
+}
+
+export interface ZeroHourPlayerResult {
+  playerId: string;
+  playerName: string;
+  lockedDisplayMs: number | null;
+  realElapsedMs: number | null;
+  diffMs: number | null;
+  busted: boolean;
+  timedOut: boolean;
+  winner: boolean;
+  bullseye: boolean;
+  close: boolean;
+  earlySafe: boolean;
+  usedFakePulse: boolean;
+  points: number;
+}
+
+export interface ZeroHourState {
+  round: number;
+  targetMs: number;
+  blackoutAtMs: number;
+  startedAt: number;
+  realTargetMs: number | null;
+  roundEndsAt: number;
+  extremeMode: boolean;
+  tempoMode: 'linear' | 'fast' | 'slow' | 'accel';
+  v0: number;
+  accel: number;
+  pulses: ZeroHourPulse[];
+  myLocked: boolean;
+  myPulseUsed: boolean;
+  realLockCount: number | null;
+  results: ZeroHourPlayerResult[] | null;
+}
+
+// ─── Critical Mass Types ──────────────────────────────────
+export interface CriticalMassOptions {
+  extremeMode: boolean;
+}
+
+export interface CriticalMassCell {
+  owner: string | null;
+  count: number;
+}
+
+export interface CriticalMassClash {
+  row: number;
+  col: number;
+  playerIds: string[];
+}
+
+export interface CriticalMassWaveEntry {
+  row: number;
+  col: number;
+  owner: string;
+}
+
+export interface CriticalMassState {
+  rows: number;
+  cols: number;
+  extremeMode: boolean;
+  volatileCells: Array<[number, number]>;
+  grid: CriticalMassCell[][];
+  turnOrder: string[];
+  currentTurnId: string | null;
+  round: number;
+  maxRounds: number;
+  eliminatedOrder: string[];
+  orbCounts: Record<string, number>;
+  cellCounts: Record<string, number>;
+  submittedIds: string[];
+  myMove: { row: number; col: number } | null;
+  lastClashes: CriticalMassClash[];
+  lastChainSteps: CriticalMassWaveEntry[][];
+  lastMoveInfo: {
+    simultaneous: boolean;
+    playerId?: string;
+    row?: number;
+    col?: number;
+    placedCount?: number;
+    clashCount?: number;
+    waves: number;
+  } | null;
+  biggestChain: number;
+  winnerIds: string[] | null;
+  winReason: 'last_standing' | 'max_rounds' | null;
+  points: Record<string, number>;
+}
+
+// ─── Dead Drop Types ──────────────────────────────────────
+export interface DeadDropOptions {
+  extremeMode: boolean;
+}
+
+export interface DeadDropVault {
+  id: string;
+  label: string;
+  icon: string;
+  mystery: boolean;
+  value: number | null;
+  isBomb: boolean;
+}
+
+export interface DeadDropBluff {
+  vaultId: string | null;
+  ready: boolean;
+}
+
+export interface DeadDropPick {
+  vaultId: string;
+  action: 'loot' | 'trap';
+}
+
+export interface DeadDropVaultOutcome {
+  vaultId: string;
+  status: 'empty' | 'uncontested' | 'clash' | 'trapped' | 'jammed' | 'trap-missed';
+  looters: string[];
+  trappers: string[];
+  awards: Record<string, number>;
+}
+
+export interface DeadDropState {
+  round: number;
+  extremeMode: boolean;
+  playerCount: number;
+  vaults: DeadDropVault[];
+  bluffs: Record<string, DeadDropBluff>;
+  submittedIds: string[];
+  myPick: DeadDropPick | null;
+  picks: Record<string, DeadDropPick> | null;
+  trapsRemaining: Record<string, number | null>;
+  canTrap: boolean;
+  outcomes: DeadDropVaultOutcome[] | null;
+  points: Record<string, number>;
+  bluffVerdicts: Record<string, 'truth' | 'lie' | 'silent'>;
 }
 
 export interface TerritoryShotEvent {
@@ -462,11 +615,17 @@ export interface RoomState {
   chromaOptions: ChromaOptions;
   territoryOptions?: TerritoryOptions;
   liarOptions?: LiarOptions;
+  zeroHourOptions?: ZeroHourOptions;
+  criticalMassOptions?: CriticalMassOptions;
+  deadDropOptions?: DeadDropOptions;
   chromaState: ChromaRoundState | null;
   territoryState: TerritoryGameState | null;
   blendState: BlendGameState | null;
   liarState: LiarGameState | null;
   bluffState: BluffGameState | null;
+  zeroHourState: ZeroHourState | null;
+  criticalMassState: CriticalMassState | null;
+  deadDropState: DeadDropState | null;
   missileCommandState: MissileCommandState | null;
   missileCommandOptions: MissileCommandOptions;
   phase: GamePhase;

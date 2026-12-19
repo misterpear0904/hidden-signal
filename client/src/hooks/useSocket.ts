@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
-import type { RoomState, RoleData, RoundRevealData, ChromaOptions, TerritoryOptions, LiarOptions, BluffAction, MissileBuildAction, MissileUpgradeAction, MissileLaunchAction, MissileTypeLaunchAction, MissileLoadAction, MissileKeepFireAction, MissileDesperationAction, MissileCommandOptions } from '../types/game';
+import type { RoomState, RoleData, RoundRevealData, ChromaOptions, TerritoryOptions, LiarOptions, ZeroHourOptions, CriticalMassOptions, DeadDropOptions, BluffAction, MissileBuildAction, MissileUpgradeAction, MissileLaunchAction, MissileTypeLaunchAction, MissileLoadAction, MissileKeepFireAction, MissileDesperationAction, MissileCommandOptions } from '../types/game';
 import { saveRoomSession, clearRoomSession, readRoomSession } from '../utils/roomSession';import { applyMissileTick, type MissileTickPayload } from '../components/missileCommand/mcTick';
 import { serverClock } from '../utils/serverClock';
 
@@ -79,6 +79,17 @@ export interface SocketHookReturn {
   updateChromaOptions: (roomCode: string, options: Partial<ChromaOptions>) => Promise<ActionAck>;
   updateTerritoryOptions: (roomCode: string, options: Partial<TerritoryOptions>) => Promise<ActionAck>;
   updateLiarOptions: (roomCode: string, options: Partial<LiarOptions>) => Promise<ActionAck>;
+  updateZeroHourOptions: (roomCode: string, options: Partial<ZeroHourOptions>) => Promise<ActionAck>;
+  updateCriticalMassOptions: (roomCode: string, options: Partial<CriticalMassOptions>) => Promise<ActionAck>;
+  updateDeadDropOptions: (roomCode: string, options: Partial<DeadDropOptions>) => Promise<ActionAck>;
+  submitZeroHourLock: (roomCode: string) => Promise<ActionAck>;
+  sendZeroHourPulse: (roomCode: string) => Promise<ActionAck>;
+  nextZeroHourRound: (roomCode: string) => Promise<ActionAck>;
+  submitCriticalMassMove: (roomCode: string, row: number, col: number) => Promise<ActionAck>;
+  finishCriticalMass: (roomCode: string) => Promise<ActionAck>;
+  submitDeadDropBluff: (roomCode: string, vaultId: string | null, ready: boolean) => Promise<ActionAck>;
+  submitDeadDropPick: (roomCode: string, vaultId: string, action: 'loot' | 'trap') => Promise<ActionAck>;
+  nextDeadDropRound: (roomCode: string) => Promise<ActionAck>;
   setPlayerDifficulty: (roomCode: string, difficulty: 'easy' | 'medium' | 'hard') => Promise<ActionAck>;
   submitChromaGuess: (roomCode: string, tileIndex: number) => Promise<ActionAck>;
   nextChromaRound: (roomCode: string) => Promise<ActionAck>;
@@ -804,6 +815,39 @@ export function useSocket(): SocketHookReturn {
   const updateLiarOptions = useCallback((code: string, options: Partial<LiarOptions>) =>
     sendAction('update-liar-options', { roomCode: code, options }, 'Options change'), [sendAction]);
 
+  const updateZeroHourOptions = useCallback((code: string, options: Partial<ZeroHourOptions>) =>
+    sendAction('update-zero-hour-options', { roomCode: code, options }, 'Options change'), [sendAction]);
+
+  const updateCriticalMassOptions = useCallback((code: string, options: Partial<CriticalMassOptions>) =>
+    sendAction('update-critical-mass-options', { roomCode: code, options }, 'Options change'), [sendAction]);
+
+  const updateDeadDropOptions = useCallback((code: string, options: Partial<DeadDropOptions>) =>
+    sendAction('update-dead-drop-options', { roomCode: code, options }, 'Options change'), [sendAction]);
+
+  const submitZeroHourLock = useCallback((code: string) =>
+    sendAction('submit-zero-hour-lock', { roomCode: code }, 'Lock in'), [sendAction]);
+
+  const sendZeroHourPulse = useCallback((code: string) =>
+    sendAction('send-zero-hour-pulse', { roomCode: code }, 'Fake pulse'), [sendAction]);
+
+  const nextZeroHourRound = useCallback((code: string) =>
+    sendAction('next-zero-hour-round', { roomCode: code }, 'Next round'), [sendAction]);
+
+  const submitCriticalMassMove = useCallback((code: string, row: number, col: number) =>
+    sendAction('submit-critical-mass-move', { roomCode: code, row, col }, 'Orb drop'), [sendAction]);
+
+  const finishCriticalMass = useCallback((code: string) =>
+    sendAction('finish-critical-mass', { roomCode: code }, 'Final standings'), [sendAction]);
+
+  const submitDeadDropBluff = useCallback((code: string, vaultId: string | null, ready: boolean) =>
+    sendAction('submit-dead-drop-bluff', { roomCode: code, vaultId, ready }, 'Bluff signal'), [sendAction]);
+
+  const submitDeadDropPick = useCallback((code: string, vaultId: string, action: 'loot' | 'trap') =>
+    sendAction('submit-dead-drop-pick', { roomCode: code, vaultId, action }, 'Vault lock'), [sendAction]);
+
+  const nextDeadDropRound = useCallback((code: string) =>
+    sendAction('next-dead-drop-round', { roomCode: code }, 'Next round'), [sendAction]);
+
   const setPlayerDifficulty = useCallback((code: string, difficulty: 'easy' | 'medium' | 'hard') =>
     sendAction('set-player-difficulty', { roomCode: code, difficulty }, 'Difficulty change'), [sendAction]);
 
@@ -938,6 +982,17 @@ export function useSocket(): SocketHookReturn {
     updateChromaOptions,
     updateTerritoryOptions,
     updateLiarOptions,
+    updateZeroHourOptions,
+    updateCriticalMassOptions,
+    updateDeadDropOptions,
+    submitZeroHourLock,
+    sendZeroHourPulse,
+    nextZeroHourRound,
+    submitCriticalMassMove,
+    finishCriticalMass,
+    submitDeadDropBluff,
+    submitDeadDropPick,
+    nextDeadDropRound,
     setPlayerDifficulty,
     submitChromaGuess,
     nextChromaRound,

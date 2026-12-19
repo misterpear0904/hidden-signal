@@ -32,7 +32,25 @@ import {
   updateChromaOptions,
   updateTerritoryOptions,
   updateLiarOptions,
+  updateZeroHourOptions,
+  updateCriticalMassOptions,
+  updateDeadDropOptions,
   updateMissileCommandOptions,
+  submitZeroHourLock,
+  sendZeroHourPulse,
+  expireZeroHourRound,
+  nextZeroHourRound,
+  submitCriticalMassMove,
+  expireCriticalMassTurn,
+  finishCriticalMass,
+  submitDeadDropBluff,
+  expireDeadDropBluff,
+  submitDeadDropPick,
+  expireDeadDropPick,
+  nextDeadDropRound,
+  CRITICAL_TURN_SEC,
+  DEAD_DROP_BLUFF_SEC,
+  DEAD_DROP_PICK_SEC,
   buildMissileBuilding,
   upgradeMissileBuilding,
   sellMissileBuilding,
@@ -111,6 +129,9 @@ import {
 } from './gameManager.js';
 // Fog redaction lives in the silo'd game module (not the wrapper layer).
 import { filterMissileStateForPlayer, filterMissileTickForPlayer, mcTickPayload, mcDynSnapshot, mcPendingDiffCount } from './missileCommand.js';
+import { filterZeroHourStateForPlayer } from './zeroHour.js';
+import { filterCriticalMassStateForPlayer } from './criticalMass.js';
+import { filterDeadDropStateForPlayer } from './deadDrop.js';
 
 // CORS: production requires CLIENT_ORIGIN to be set to your frontend URL
 // (e.g., https://hidden-signal-client.onrender.com).
@@ -233,6 +254,72 @@ function armTerritoryTurnTimer(code) {
       console.error('[timer] expireTerritoryTurn failed', e);
     }
   });
+}
+
+function armZeroHourTimer(code) {
+  const room = getRoom(code);
+  if (!room || room.phase !== 'zero-hour-play' || !room.zeroHourState) return;
+  const ms = Math.max(50, (room.timerEnd ?? room.zeroHourState.roundEndsAt) - Date.now());
+  setRoomTimer(code, ms, () => {
+    clearRoomTimer(code);
+    try {
+      const r = expireZeroHourRound(code);
+      if (r) broadcastRoomState(r);
+    } catch (e) {
+      console.error('[timer] expireZeroHourRound failed', e);
+    }
+  });
+}
+
+function armCriticalMassTimer(code) {
+  const room = getRoom(code);
+  if (!room || room.phase !== 'critical-mass-play' || !room.criticalMassState) return;
+  const ms = Math.max(50, (room.timerEnd ?? Date.now() + CRITICAL_TURN_SEC * 1000) - Date.now());
+  setRoomTimer(code, ms, () => {
+    clearRoomTimer(code);
+    try {
+      const res = expireCriticalMassTurn(code);
+      if (res?.room) {
+        broadcastRoomState(res.room);
+        if (res.room.phase === 'critical-mass-play') {
+          armCriticalMassTimer(code);
+        }
+      }
+    } catch (e) {
+      console.error('[timer] expireCriticalMassTurn failed', e);
+    }
+  });
+}
+
+function armDeadDropTimer(code) {
+  const room = getRoom(code);
+  if (!room || !room.deadDropState) return;
+  if (room.phase === 'dead-drop-bluff') {
+    const ms = Math.max(50, (room.timerEnd ?? Date.now() + DEAD_DROP_BLUFF_SEC * 1000) - Date.now());
+    setRoomTimer(code, ms, () => {
+      clearRoomTimer(code);
+      try {
+        const r = expireDeadDropBluff(code);
+        if (r) {
+          broadcastRoomState(r);
+          armDeadDropTimer(code);
+        }
+      } catch (e) {
+        console.error('[timer] expireDeadDropBluff failed', e);
+      }
+    });
+  } else if (room.phase === 'dead-drop-pick') {
+    const ms = Math.max(50, (room.timerEnd ?? Date.now() + DEAD_DROP_PICK_SEC * 1000) - Date.now());
+    setRoomTimer(code, ms, () => {
+      clearRoomTimer(code);
+      try {
+        const r = expireDeadDropPick(code);
+        if (r) broadcastRoomState(r);
+      } catch (e) {
+        console.error('[timer] expireDeadDropPick failed', e);
+      }
+    });
+  }
 }
 
 // Periodic sweep of abandoned rooms (every 10 min). Occupants of deleted
@@ -401,6 +488,36 @@ function healStuckRoom(code, phase) {
       }
       return;
     }
+    if (phase === 'zero-hour-play') {
+      logger.warn('watchdog_heal', { roomCode: code, phase });
+      const r = expireZeroHourRound(code);
+      if (r) broadcastRoomState(r);
+      return;
+    }
+    if (phase === 'critical-mass-play') {
+      logger.warn('watchdog_heal', { roomCode: code, phase });
+      const res = expireCriticalMassTurn(code);
+      if (res?.room) {
+        broadcastRoomState(res.room);
+        if (res.room.phase === 'critical-mass-play') armCriticalMassTimer(code);
+      }
+      return;
+    }
+    if (phase === 'dead-drop-bluff') {
+      logger.warn('watchdog_heal', { roomCode: code, phase });
+      const r = expireDeadDropBluff(code);
+      if (r) {
+        broadcastRoomState(r);
+        armDeadDropTimer(code);
+      }
+      return;
+    }
+    if (phase === 'dead-drop-pick') {
+      logger.warn('watchdog_heal', { roomCode: code, phase });
+      const r = expireDeadDropPick(code);
+      if (r) broadcastRoomState(r);
+      return;
+    }
   } catch (e) {
     console.error('[watchdog] heal failed', { roomCode: code, phase, error: e?.message ?? e });
   }
@@ -564,6 +681,9 @@ function roomPublicState(room, forPlayerId = null) {
     chromaOptions: room.chromaOptions || { difficulty: 'easy', fairPoints: true, extremeMode: false, colorShift: 'medium' },
     territoryOptions: room.territoryOptions || { extremeMode: false },
     liarOptions: room.liarOptions || { extremeMode: false },
+    zeroHourOptions: room.zeroHourOptions || { extremeMode: false },
+    criticalMassOptions: room.criticalMassOptions || { extremeMode: false },
+    deadDropOptions: room.deadDropOptions || { extremeMode: false },
     missileCommandOptions: room.missileCommandOptions || { startingResources: 200, fogOfWar: true, fogHistory: false, supplyShip: false, aiOpponent: false, aiDifficulty: 'hard', aiType: 'balanced' },
     missileCommandState: stripMidGameIncomeHistory(
       filterMissileStateForPlayer(room.missileCommandState, forPlayerId, Date.now()),
@@ -573,6 +693,9 @@ function roomPublicState(room, forPlayerId = null) {
     blendState: publicBlendState,
     liarState: publicLiarState,
     bluffState: publicBluffState,
+    zeroHourState: filterZeroHourStateForPlayer(room.zeroHourState, room.phase, forPlayerId),
+    criticalMassState: filterCriticalMassStateForPlayer(room.criticalMassState, room.phase, forPlayerId),
+    deadDropState: filterDeadDropStateForPlayer(room.deadDropState, room.phase, forPlayerId),
     endVote: room.endVote
       ? {
           initiatorId: room.endVote.initiatorId,
@@ -982,6 +1105,42 @@ io.on('connection', (socket) => {
     return done(true);
   });
 
+  socket.on('update-zero-hour-options', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'update-zero-hour-options', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode, options } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const room = getRoom(roomCode);
+    if (!room || !isHost(room, socket.id)) return done(false, 'Only host can change options');
+    const updated = updateZeroHourOptions(roomCode, options);
+    if (updated) broadcastRoomState(updated);
+    return done(true);
+  });
+
+  socket.on('update-critical-mass-options', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'update-critical-mass-options', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode, options } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const room = getRoom(roomCode);
+    if (!room || !isHost(room, socket.id)) return done(false, 'Only host can change options');
+    const updated = updateCriticalMassOptions(roomCode, options);
+    if (updated) broadcastRoomState(updated);
+    return done(true);
+  });
+
+  socket.on('update-dead-drop-options', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'update-dead-drop-options', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode, options } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const room = getRoom(roomCode);
+    if (!room || !isHost(room, socket.id)) return done(false, 'Only host can change options');
+    const updated = updateDeadDropOptions(roomCode, options);
+    if (updated) broadcastRoomState(updated);
+    return done(true);
+  });
+
   socket.on('update-missile-command-options', (data = {}, ack = null) => {
     const done = beginAction(socket, 'update-missile-command-options', data, ack, getRoom);
     if (!done) return;
@@ -1322,6 +1481,36 @@ io.on('connection', (socket) => {
       return done(true);
     }
 
+    if (gameId === 'zero-hour') {
+      if (room.players.length < 2 || room.players.length > 12) return done(false, 'Zero Hour requires 2-12 players');
+      clearRoomTimer(roomCode);
+      const started = startGame(roomCode);
+      if (!started) return done(false, 'Could not start Zero Hour');
+      broadcastRoomState(started);
+      armZeroHourTimer(roomCode);
+      return done(true);
+    }
+
+    if (gameId === 'critical-mass') {
+      if (room.players.length < 2 || room.players.length > 8) return done(false, 'Critical Mass requires 2-8 players');
+      clearRoomTimer(roomCode);
+      const started = startGame(roomCode);
+      if (!started) return done(false, 'Could not start Critical Mass');
+      broadcastRoomState(started);
+      armCriticalMassTimer(roomCode);
+      return done(true);
+    }
+
+    if (gameId === 'dead-drop') {
+      if (room.players.length < 2 || room.players.length > 12) return done(false, 'Dead Drop requires 2-12 players');
+      clearRoomTimer(roomCode);
+      const started = startGame(roomCode);
+      if (!started) return done(false, 'Could not start Dead Drop');
+      broadcastRoomState(started);
+      armDeadDropTimer(roomCode);
+      return done(true);
+    }
+
     if (gameId === 'missile-command') {
       const aiEnabled = room.missileCommandOptions?.aiOpponent === true;
       if (aiEnabled) {
@@ -1592,6 +1781,119 @@ io.on('connection', (socket) => {
     return done(true);
   });
 
+  // ─── Zero Hour handlers ────────────────────────────────────────────────────
+  socket.on('submit-zero-hour-lock', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'submit-zero-hour-lock', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const result = submitZeroHourLock(roomCode, socket.id, Date.now());
+    if (result.error) return done(false, result.error);
+    if (result.resolved) clearRoomTimer(roomCode);
+    broadcastRoomState(result.room);
+    return done(true);
+  });
+
+  socket.on('send-zero-hour-pulse', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'send-zero-hour-pulse', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const result = sendZeroHourPulse(roomCode, socket.id, Date.now());
+    if (result.error) return done(false, result.error);
+    broadcastRoomState(result.room);
+    return done(true);
+  });
+
+  socket.on('next-zero-hour-round', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'next-zero-hour-round', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode } = data;
+    const room = getRoom(roomCode);
+    if (!room || !isHost(room, socket.id)) return done(false, 'Only host can advance the round');
+    clearRoomTimer(roomCode);
+    const next = nextZeroHourRound(roomCode);
+    if (!next) return done(false, 'Cannot advance the round now');
+    broadcastRoomState(next);
+    if (next.phase === 'zero-hour-play') armZeroHourTimer(roomCode);
+    return done(true);
+  });
+
+  // ─── Critical Mass handlers ────────────────────────────────────────────────
+  socket.on('submit-critical-mass-move', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'submit-critical-mass-move', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode, row, col } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const result = submitCriticalMassMove(roomCode, socket.id, row, col);
+    if (result.error) return done(false, result.error);
+    if (result.finished) {
+      clearRoomTimer(roomCode);
+    } else if (result.resolved) {
+      clearRoomTimer(roomCode);
+      armCriticalMassTimer(roomCode);
+    }
+    broadcastRoomState(result.room);
+    return done(true);
+  });
+
+  socket.on('finish-critical-mass', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'finish-critical-mass', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode } = data;
+    const room = getRoom(roomCode);
+    if (!room || !isHost(room, socket.id)) return done(false, 'Only host can advance to standings');
+    clearRoomTimer(roomCode);
+    const next = finishCriticalMass(roomCode);
+    if (!next) return done(false, 'Cannot finish Critical Mass now');
+    broadcastRoomState(next);
+    return done(true);
+  });
+
+  // ─── Dead Drop handlers ────────────────────────────────────────────────────
+  socket.on('submit-dead-drop-bluff', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'submit-dead-drop-bluff', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode, vaultId, ready } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const result = submitDeadDropBluff(roomCode, socket.id, vaultId ?? null, ready !== false);
+    if (result.error) return done(false, result.error);
+    broadcastRoomState(result.room);
+    if (result.allReady) {
+      clearRoomTimer(roomCode);
+      armDeadDropTimer(roomCode);
+    }
+    return done(true);
+  });
+
+  socket.on('submit-dead-drop-pick', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'submit-dead-drop-pick', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode, vaultId, action } = data;
+    if (!checkRateLimit(socket.id)) return done(false, 'Too many requests');
+    const result = submitDeadDropPick(roomCode, socket.id, vaultId, action || 'loot');
+    if (result.error) return done(false, result.error);
+    if (result.resolved) clearRoomTimer(roomCode);
+    broadcastRoomState(result.room);
+    return done(true);
+  });
+
+  socket.on('next-dead-drop-round', (data = {}, ack = null) => {
+    const done = beginAction(socket, 'next-dead-drop-round', data, ack, getRoom);
+    if (!done) return;
+    const { roomCode } = data;
+    const room = getRoom(roomCode);
+    if (!room || !isHost(room, socket.id)) return done(false, 'Only host can advance the round');
+    clearRoomTimer(roomCode);
+    const next = nextDeadDropRound(roomCode);
+    if (!next) return done(false, 'Cannot advance the round now');
+    broadcastRoomState(next);
+    if (next.phase === 'dead-drop-bluff' || next.phase === 'dead-drop-pick') {
+      armDeadDropTimer(roomCode);
+    }
+    return done(true);
+  });
+
   socket.on('submit-territory-pick', (data = {}, ack = null) => {
     const done = beginAction(socket, 'submit-territory-pick', data, ack, getRoom);
     if (!done) return;
@@ -1766,6 +2068,9 @@ io.on('connection', (socket) => {
     const updated = forceAdvance(roomCode, socket.id);
     if (!updated) return done(false, 'Cannot advance now');
     broadcastRoomState(updated);
+    if (updated.phase === 'zero-hour-play') armZeroHourTimer(roomCode);
+    else if (updated.phase === 'critical-mass-play') armCriticalMassTimer(roomCode);
+    else if (updated.phase === 'dead-drop-bluff' || updated.phase === 'dead-drop-pick') armDeadDropTimer(roomCode);
     return done(true);
   }
   for (const evt of ['force-advance', 'force-advance-round', 'forceAdvance', 'force-advance-phase', 'end-round', 'endRound', 'skip-phase', 'resolve-phase', 'force-round', 'end-current-round']) {

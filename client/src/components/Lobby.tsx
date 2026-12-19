@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { RoomState, ChromaOptions, TerritoryOptions, LiarOptions, MissileCommandOptions } from '../types/game';
+import type { RoomState, ChromaOptions, TerritoryOptions, LiarOptions, ZeroHourOptions, CriticalMassOptions, DeadDropOptions, MissileCommandOptions } from '../types/game';
 import GameSelect, { GAME_CATALOGUE } from './GameSelect';
 import { avatarColor, avatarInitial } from '../constants';
 import { BUILD_ID } from '../buildInfo';
@@ -14,6 +14,9 @@ interface Props {
   onUpdateChromaOptions: (options: Partial<ChromaOptions>) => void;
   onUpdateTerritoryOptions: (options: Partial<TerritoryOptions>) => void;
   onUpdateLiarOptions: (options: Partial<LiarOptions>) => void;
+  onUpdateZeroHourOptions: (options: Partial<ZeroHourOptions>) => void;
+  onUpdateCriticalMassOptions: (options: Partial<CriticalMassOptions>) => void;
+  onUpdateDeadDropOptions: (options: Partial<DeadDropOptions>) => void;
   onUpdateMissileCommandOptions: (options: Partial<MissileCommandOptions>) => void;
   onSetPlayerDifficulty: (difficulty: 'easy' | 'medium' | 'hard') => void;
   onKickPlayer: (targetId: string) => void;
@@ -21,13 +24,16 @@ interface Props {
   onLeaveRoom?: () => void;
 }
 
-export default function Lobby({ roomState, myId, connected = true, connectionStatus = 'connected', onRetryConnection, onSelectGame, onUpdateChromaOptions, onUpdateTerritoryOptions, onUpdateLiarOptions, onUpdateMissileCommandOptions, onSetPlayerDifficulty, onKickPlayer, onStartGame, onLeaveRoom }: Props) {
+export default function Lobby({ roomState, myId, connected = true, connectionStatus = 'connected', onRetryConnection, onSelectGame, onUpdateChromaOptions, onUpdateTerritoryOptions, onUpdateLiarOptions, onUpdateZeroHourOptions, onUpdateCriticalMassOptions, onUpdateDeadDropOptions, onUpdateMissileCommandOptions, onSetPlayerDifficulty, onKickPlayer, onStartGame, onLeaveRoom }: Props) {
   const me = roomState.players.find(p => p.id === myId);
   const isHost = roomState.hostId ? roomState.hostId === myId : (me?.isHost ?? false);
   const playerCount = roomState.players.length;
   const [copied, setCopied] = useState(false);
 
   const liarOptions = roomState.liarOptions || { extremeMode: false };
+  const zeroHourOptions = roomState.zeroHourOptions || { extremeMode: false };
+  const criticalMassOptions = roomState.criticalMassOptions || { extremeMode: false };
+  const deadDropOptions = roomState.deadDropOptions || { extremeMode: false };
 
   const copyCode = async () => {
     const done = () => {
@@ -604,6 +610,168 @@ export default function Lobby({ roomState, myId, connected = true, connectionSta
               ) : (
                 <span className="badge" style={{ background: territoryOptions.extremeMode ? 'rgba(244,63,94,0.15)' : 'rgba(255,255,255,0.05)', color: territoryOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-muted)' }}>
                   {territoryOptions.extremeMode ? '20-Row Extreme 🔥' : '10x10 Standard'} (Host Setting)
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── Zero Hour Game Options Panel ── */}
+        {selectedGameId === 'zero-hour' && (
+          <div className="glass p-24 animate-fade-up" style={{ borderRadius: 'var(--radius-xl)', marginBottom: 24, border: '1px solid rgba(34,211,238,0.3)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+              <span style={{ fontSize: '1.4rem' }}>⏱️</span>
+              <div>
+                <h3 className="heading-md" style={{ fontSize: '1.1rem', margin: 0 }}>Zero Hour Settings</h3>
+                <p className="text-xs text-muted">Test everyone&apos;s internal clock & nerve!</p>
+              </div>
+            </div>
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '16px 18px',
+              background: zeroHourOptions.extremeMode ? 'rgba(239,68,68,0.12)' : 'rgba(255,255,255,0.03)',
+              borderRadius: 'var(--radius-lg)',
+              border: `1px solid ${zeroHourOptions.extremeMode ? 'rgba(239,68,68,0.45)' : 'var(--border)'}`,
+              transition: 'all 0.2s',
+            }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.95rem', color: zeroHourOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-primary)' }}>
+                    🔥 Extreme Mode (Warped Clock + Fake Pulse)
+                  </span>
+                </div>
+                <div className="text-xs text-muted" style={{ marginTop: 4, lineHeight: 1.4 }}>
+                  {zeroHourOptions.extremeMode
+                    ? 'ON: Fast, slow, or accelerating clock blacks out at 2.5s + 1-use Fake Pulse to rattle rivals!'
+                    : 'OFF: Standard linear clock blacks out at 2.0s.'}
+                </div>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  id="zero-hour-extreme-mode-toggle"
+                  onClick={() => onUpdateZeroHourOptions({ extremeMode: !zeroHourOptions.extremeMode })}
+                  style={{
+                    padding: '8px 18px', borderRadius: 'var(--radius-full)',
+                    background: zeroHourOptions.extremeMode ? 'var(--rose-400)' : 'rgba(255,255,255,0.1)',
+                    color: zeroHourOptions.extremeMode ? '#fff' : 'var(--text-muted)',
+                    fontWeight: 700, fontSize: '0.85rem', border: 'none', cursor: 'pointer',
+                    boxShadow: zeroHourOptions.extremeMode ? '0 0 16px rgba(239,68,68,0.45)' : 'none',
+                  }}
+                >
+                  {zeroHourOptions.extremeMode ? 'Warped ON 🔥' : 'OFF'}
+                </button>
+              ) : (
+                <span className="badge" style={{ background: zeroHourOptions.extremeMode ? 'rgba(239,68,68,0.15)' : 'rgba(255,255,255,0.05)', color: zeroHourOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-muted)' }}>
+                  {zeroHourOptions.extremeMode ? 'Warped 🔥' : 'Linear'} (Host Setting)
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── Critical Mass Game Options Panel ── */}
+        {selectedGameId === 'critical-mass' && (
+          <div className="glass p-24 animate-fade-up" style={{ borderRadius: 'var(--radius-xl)', marginBottom: 24, border: '1px solid rgba(251,191,36,0.3)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+              <span style={{ fontSize: '1.4rem' }}>💥</span>
+              <div>
+                <h3 className="heading-md" style={{ fontSize: '1.1rem', margin: 0 }}>Critical Mass Settings</h3>
+                <p className="text-xs text-muted">Configure board chaos and turn structure!</p>
+              </div>
+            </div>
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '16px 18px',
+              background: criticalMassOptions.extremeMode ? 'rgba(239,68,68,0.12)' : 'rgba(255,255,255,0.03)',
+              borderRadius: 'var(--radius-lg)',
+              border: `1px solid ${criticalMassOptions.extremeMode ? 'rgba(239,68,68,0.45)' : 'var(--border)'}`,
+              transition: 'all 0.2s',
+            }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.95rem', color: criticalMassOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-primary)' }}>
+                    🔥 Extreme Mode (Simultaneous + Volatile Tiles)
+                  </span>
+                </div>
+                <div className="text-xs text-muted" style={{ marginTop: 4, lineHeight: 1.4 }}>
+                  {criticalMassOptions.extremeMode
+                    ? 'ON: Everyone drops orbs simultaneously (collisions annihilate!) + symmetric ⚡ Volatile Tiles explode 1 orb earlier.'
+                    : 'OFF: Classic turn-based chain-reaction strategy.'}
+                </div>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  id="critical-mass-extreme-mode-toggle"
+                  onClick={() => onUpdateCriticalMassOptions({ extremeMode: !criticalMassOptions.extremeMode })}
+                  style={{
+                    padding: '8px 18px', borderRadius: 'var(--radius-full)',
+                    background: criticalMassOptions.extremeMode ? 'var(--rose-400)' : 'rgba(255,255,255,0.1)',
+                    color: criticalMassOptions.extremeMode ? '#fff' : 'var(--text-muted)',
+                    fontWeight: 700, fontSize: '0.85rem', border: 'none', cursor: 'pointer',
+                    boxShadow: criticalMassOptions.extremeMode ? '0 0 16px rgba(239,68,68,0.45)' : 'none',
+                  }}
+                >
+                  {criticalMassOptions.extremeMode ? 'Chaos ON 🔥' : 'OFF'}
+                </button>
+              ) : (
+                <span className="badge" style={{ background: criticalMassOptions.extremeMode ? 'rgba(239,68,68,0.15)' : 'rgba(255,255,255,0.05)', color: criticalMassOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-muted)' }}>
+                  {criticalMassOptions.extremeMode ? 'Simultaneous 🔥' : 'Turn-based'} (Host Setting)
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── Dead Drop Game Options Panel ── */}
+        {selectedGameId === 'dead-drop' && (
+          <div className="glass p-24 animate-fade-up" style={{ borderRadius: 'var(--radius-xl)', marginBottom: 24, border: '1px solid rgba(74,222,128,0.3)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+              <span style={{ fontSize: '1.4rem' }}>💼</span>
+              <div>
+                <h3 className="heading-md" style={{ fontSize: '1.1rem', margin: 0 }}>Dead Drop Settings</h3>
+                <p className="text-xs text-muted">High-stakes vault chicken & bluffing!</p>
+              </div>
+            </div>
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '16px 18px',
+              background: deadDropOptions.extremeMode ? 'rgba(239,68,68,0.12)' : 'rgba(255,255,255,0.03)',
+              borderRadius: 'var(--radius-lg)',
+              border: `1px solid ${deadDropOptions.extremeMode ? 'rgba(239,68,68,0.45)' : 'var(--border)'}`,
+              transition: 'all 0.2s',
+            }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontWeight: 700, fontSize: '0.95rem', color: deadDropOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-primary)' }}>
+                    🔥 Extreme Mode (Bluff Signals + Decoy Bombs)
+                  </span>
+                </div>
+                <div className="text-xs text-muted" style={{ marginTop: 4, lineHeight: 1.4 }}>
+                  {deadDropOptions.extremeMode
+                    ? 'ON: 10s Bluff Signal phase before picking, Mystery Vault can hide a -2 Bomb, and 3+ player rooms get 2 Trap charges each!'
+                    : 'OFF: Direct simultaneous vault picks (2p gets unlimited Rig Trap).'}
+                </div>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  id="dead-drop-extreme-mode-toggle"
+                  onClick={() => onUpdateDeadDropOptions({ extremeMode: !deadDropOptions.extremeMode })}
+                  style={{
+                    padding: '8px 18px', borderRadius: 'var(--radius-full)',
+                    background: deadDropOptions.extremeMode ? 'var(--rose-400)' : 'rgba(255,255,255,0.1)',
+                    color: deadDropOptions.extremeMode ? '#fff' : 'var(--text-muted)',
+                    fontWeight: 700, fontSize: '0.85rem', border: 'none', cursor: 'pointer',
+                    boxShadow: deadDropOptions.extremeMode ? '0 0 16px rgba(239,68,68,0.45)' : 'none',
+                  }}
+                >
+                  {deadDropOptions.extremeMode ? 'Bluff ON 🔥' : 'OFF'}
+                </button>
+              ) : (
+                <span className="badge" style={{ background: deadDropOptions.extremeMode ? 'rgba(239,68,68,0.15)' : 'rgba(255,255,255,0.05)', color: deadDropOptions.extremeMode ? 'var(--rose-400)' : 'var(--text-muted)' }}>
+                  {deadDropOptions.extremeMode ? 'Bluff + Bombs 🔥' : 'Standard'} (Host Setting)
                 </span>
               )}
             </div>

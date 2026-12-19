@@ -21,7 +21,32 @@ import {
   missileIncomePerSec,
 } from './missileCommand.js';
 
+import {
+  ZERO_HOUR_ROUNDS,
+  createZeroHourRoundState,
+  zeroHourLock,
+  zeroHourFakePulse,
+  resolveZeroHourRound,
+} from './zeroHour.js';
+import {
+  CRITICAL_TURN_SEC,
+  createCriticalMassState,
+  criticalMassMove,
+  expireCriticalMassTurn as cmExpireTurn,
+  finalizeCriticalMass,
+} from './criticalMass.js';
+import {
+  DEAD_DROP_ROUNDS,
+  DEAD_DROP_BLUFF_SEC,
+  DEAD_DROP_PICK_SEC,
+  createDeadDropRoundState,
+  deadDropBluff,
+  deadDropPick,
+  resolveDeadDropRound,
+} from './deadDrop.js';
+
 export { MISSILE_CONFIG, missileSideForPlayer, missileIncomePerSec };
+export { ZERO_HOUR_ROUNDS, CRITICAL_TURN_SEC, DEAD_DROP_ROUNDS, DEAD_DROP_BLUFF_SEC, DEAD_DROP_PICK_SEC };
 
 // rooms: Map<roomCode, RoomState>
 export const rooms = new Map();
@@ -107,12 +132,18 @@ export function createRoom(hostId, hostName) {
     chromaOptions: { difficulty: 'easy', playerDifficulties: {}, fairPoints: true, extremeMode: false, colorShift: 'medium' },
     territoryOptions: { extremeMode: false },
     liarOptions: { extremeMode: false },
+    zeroHourOptions: { extremeMode: false },
+    criticalMassOptions: { extremeMode: false },
+    deadDropOptions: { extremeMode: false },
     missileCommandOptions: { startingResources: MISSILE_CONFIG.startingResources, fogOfWar: true, fogHistory: false, supplyShip: false, aiOpponent: false, aiDifficulty: 'hard', aiType: 'balanced' },
     chromaState: null,
     territoryState: null,
     blendState: null,
     liarState: null,
     bluffState: null,
+    zeroHourState: null,
+    criticalMassState: null,
+    deadDropState: null,
     missileCommandState: null,
     phase: 'lobby',          // lobby | role-reveal | signal | discuss | guess | reveal | end | chroma-play | chroma-reveal | territory-turn | territory-reveal | blend-word | blend-vote | blend-guess | blend-reveal
     round: 0,
@@ -213,7 +244,7 @@ export function kickPlayer(code, hostId, targetId) {
 export function selectGame(code, gameId) {
   const room = rooms.get(code);
   if (!room || room.phase !== 'lobby') return null;
-  const allowed = ['hidden-signal', 'chroma-shift', 'territory-push', 'blend-in', 'liar-dice', 'bluff-card', 'missile-command'];
+  const allowed = ['hidden-signal', 'chroma-shift', 'territory-push', 'blend-in', 'liar-dice', 'bluff-card', 'missile-command', 'zero-hour', 'critical-mass', 'dead-drop'];
   if (!allowed.includes(gameId)) return null;
   room.selectedGameId = gameId;
   room.lastActivityMs = Date.now();
@@ -257,6 +288,39 @@ export function updateLiarOptions(code, options) {
   const next = { ...room.liarOptions };
   if (typeof options.extremeMode === 'boolean') next.extremeMode = options.extremeMode;
   room.liarOptions = next;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+export function updateZeroHourOptions(code, options) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'lobby') return null;
+  if (!options || typeof options !== 'object') return null;
+  const next = { ...(room.zeroHourOptions || { extremeMode: false }) };
+  if (typeof options.extremeMode === 'boolean') next.extremeMode = options.extremeMode;
+  room.zeroHourOptions = next;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+export function updateCriticalMassOptions(code, options) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'lobby') return null;
+  if (!options || typeof options !== 'object') return null;
+  const next = { ...(room.criticalMassOptions || { extremeMode: false }) };
+  if (typeof options.extremeMode === 'boolean') next.extremeMode = options.extremeMode;
+  room.criticalMassOptions = next;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+export function updateDeadDropOptions(code, options) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'lobby') return null;
+  if (!options || typeof options !== 'object') return null;
+  const next = { ...(room.deadDropOptions || { extremeMode: false }) };
+  if (typeof options.extremeMode === 'boolean') next.extremeMode = options.extremeMode;
+  room.deadDropOptions = next;
   room.lastActivityMs = Date.now();
   return room;
 }
@@ -432,6 +496,50 @@ export function startGame(code) {
     room.bluffState = null;
     for (const p of room.players) p.score = 0;
     return startBluffRound(room);
+  }
+
+  if (room.selectedGameId === 'zero-hour') {
+    if (room.players.length < 2 || room.players.length > 12) return null;
+    room.round = 1;
+    room.endVote = null;
+    for (const p of room.players) p.score = 0;
+    const state = createZeroHourRoundState(room.players, room.zeroHourOptions, 1, Date.now());
+    room.zeroHourState = state;
+    room.phase = 'zero-hour-play';
+    room.timerEnd = state.roundEndsAt;
+    room.lastActivityMs = Date.now();
+    return room;
+  }
+
+  if (room.selectedGameId === 'critical-mass') {
+    if (room.players.length < 2 || room.players.length > 8) return null;
+    room.round = 1;
+    room.endVote = null;
+    for (const p of room.players) p.score = 0;
+    const now = Date.now();
+    room.criticalMassState = createCriticalMassState(room.players, room.criticalMassOptions, now);
+    room.phase = 'critical-mass-play';
+    room.timerEnd = now + CRITICAL_TURN_SEC * 1000;
+    room.lastActivityMs = now;
+    return room;
+  }
+
+  if (room.selectedGameId === 'dead-drop') {
+    if (room.players.length < 2 || room.players.length > 12) return null;
+    room.round = 1;
+    room.endVote = null;
+    for (const p of room.players) p.score = 0;
+    const state = createDeadDropRoundState(room.players, room.deadDropOptions, 1, null);
+    room.deadDropState = state;
+    if (state.extremeMode) {
+      room.phase = 'dead-drop-bluff';
+      room.timerEnd = Date.now() + DEAD_DROP_BLUFF_SEC * 1000;
+    } else {
+      room.phase = 'dead-drop-pick';
+      room.timerEnd = Date.now() + DEAD_DROP_PICK_SEC * 1000;
+    }
+    room.lastActivityMs = Date.now();
+    return room;
   }
 
   if (room.selectedGameId === 'missile-command') {
@@ -1710,6 +1818,9 @@ export function resetToLobby(room) {
   room.blendState = null;
   room.liarState = null;
   room.bluffState = null;
+  room.zeroHourState = null;
+  room.criticalMassState = null;
+  room.deadDropState = null;
   room.missileCommandState = null;
   room.timerEnd = null;
   room.endVote = null;
@@ -1854,6 +1965,22 @@ export function forceAdvance(code, playerId) {
     }
     case 'bluff-reveal':
       return nextBluffRound(code);
+    case 'zero-hour-play':
+      return expireZeroHourRound(code) || rooms.get(code);
+    case 'zero-hour-reveal':
+      return nextZeroHourRound(code);
+    case 'critical-mass-play': {
+      const res = expireCriticalMassTurn(code);
+      return res?.room || rooms.get(code);
+    }
+    case 'critical-mass-reveal':
+      return finishCriticalMass(code);
+    case 'dead-drop-bluff':
+      return expireDeadDropBluff(code) || rooms.get(code);
+    case 'dead-drop-pick':
+      return expireDeadDropPick(code) || rooms.get(code);
+    case 'dead-drop-reveal':
+      return nextDeadDropRound(code);
     case 'missile-command-build':
       if (!room.missileCommandState) return null;
       room.phase = 'missile-command-play';
@@ -1959,7 +2086,7 @@ function remapIdDeep(value, oldId, newId) {
 // ghost-reclaim path so a returning player never splits into two entries.
 function remapPlayerId(room, oldId, newId) {
   if (oldId === newId) return;
-  for (const key of ['roles', 'signals', 'guesses', 'endVote', 'chromaState', 'territoryState', 'blendState', 'liarState', 'bluffState', 'missileCommandState']) {
+  for (const key of ['roles', 'signals', 'guesses', 'endVote', 'chromaState', 'territoryState', 'blendState', 'liarState', 'bluffState', 'zeroHourState', 'criticalMassState', 'deadDropState', 'missileCommandState']) {
     if (room[key]) room[key] = remapIdDeep(room[key], oldId, newId);
   }
   if (room.chromaOptions?.playerDifficulties) {
@@ -2272,3 +2399,177 @@ export const TERRITORY_TURN_TIME = TERRITORY_TURN_SEC;
 export const TERRITORY_TURN_MS = TERRITORY_TURN_SEC * 1000;
 export const TOTAL_ROUNDS_COUNT = TOTAL_ROUNDS;
 export const ROOM_TTL_MS_VALUE = ROOM_TTL_MS;
+
+// ─── Zero Hour wrappers (silo'd logic in zeroHour.js) ───────────────────────
+export function submitZeroHourLock(code, playerId, now = Date.now()) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'zero-hour-play' || !room.zeroHourState) {
+    return { error: 'Cannot lock in right now' };
+  }
+  const res = zeroHourLock(room.zeroHourState, room.players, playerId, now);
+  if (res.error) return { error: res.error, room };
+  room.lastActivityMs = now;
+  if (res.resolved) {
+    room.phase = 'zero-hour-reveal';
+    room.timerEnd = null;
+  }
+  return { room, resolved: res.resolved };
+}
+
+export function sendZeroHourPulse(code, playerId, now = Date.now()) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'zero-hour-play' || !room.zeroHourState) {
+    return { error: 'Cannot send fake pulse right now' };
+  }
+  const res = zeroHourFakePulse(room.zeroHourState, room.players, playerId, now);
+  if (res.error) return { error: res.error, room };
+  room.lastActivityMs = now;
+  return { room };
+}
+
+export function expireZeroHourRound(code) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'zero-hour-play' || !room.zeroHourState) return null;
+  resolveZeroHourRound(room.zeroHourState, room.players);
+  room.phase = 'zero-hour-reveal';
+  room.timerEnd = null;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+export function nextZeroHourRound(code) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'zero-hour-reveal' || !room.zeroHourState) return null;
+  if (room.round >= ZERO_HOUR_ROUNDS) {
+    room.phase = 'end';
+    room.timerEnd = null;
+    room.lastActivityMs = Date.now();
+    return room;
+  }
+  room.round += 1;
+  const state = createZeroHourRoundState(room.players, room.zeroHourOptions, room.round, Date.now());
+  room.zeroHourState = state;
+  room.phase = 'zero-hour-play';
+  room.timerEnd = state.roundEndsAt;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+// ─── Critical Mass wrappers (silo'd logic in criticalMass.js) ───────────────
+export function submitCriticalMassMove(code, playerId, row, col) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'critical-mass-play' || !room.criticalMassState) {
+    return { error: 'Cannot make a move right now' };
+  }
+  const res = criticalMassMove(room.criticalMassState, room.players, playerId, row, col);
+  if (res.error) return { error: res.error, room };
+  room.lastActivityMs = Date.now();
+  if (res.finished) {
+    room.phase = 'critical-mass-reveal';
+    room.timerEnd = null;
+  } else if (res.resolved) {
+    room.timerEnd = Date.now() + CRITICAL_TURN_SEC * 1000;
+  }
+  return { room, resolved: res.resolved, finished: res.finished };
+}
+
+export function expireCriticalMassTurn(code) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'critical-mass-play' || !room.criticalMassState) return null;
+  const res = cmExpireTurn(room.criticalMassState, room.players);
+  if (!res || !res.ok) return null;
+  room.lastActivityMs = Date.now();
+  if (res.finished) {
+    room.phase = 'critical-mass-reveal';
+    room.timerEnd = null;
+  } else {
+    room.timerEnd = Date.now() + CRITICAL_TURN_SEC * 1000;
+  }
+  return { room, finished: res.finished };
+}
+
+export function finishCriticalMass(code) {
+  const room = rooms.get(code);
+  if (!room || !room.criticalMassState) return null;
+  if (room.phase === 'critical-mass-play') {
+    finalizeCriticalMass(room.criticalMassState, room.players, 'max_rounds');
+  }
+  room.phase = 'end';
+  room.timerEnd = null;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+// ─── Dead Drop wrappers (silo'd logic in deadDrop.js) ───────────────────────
+export function submitDeadDropBluff(code, playerId, vaultId, ready = true) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'dead-drop-bluff' || !room.deadDropState) {
+    return { error: 'Cannot signal a bluff right now' };
+  }
+  const res = deadDropBluff(room.deadDropState, room.players, playerId, vaultId, ready);
+  if (res.error) return { error: res.error, room };
+  room.lastActivityMs = Date.now();
+  if (res.allReady) {
+    room.phase = 'dead-drop-pick';
+    room.timerEnd = Date.now() + DEAD_DROP_PICK_SEC * 1000;
+  }
+  return { room, allReady: res.allReady };
+}
+
+export function expireDeadDropBluff(code) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'dead-drop-bluff' || !room.deadDropState) return null;
+  room.phase = 'dead-drop-pick';
+  room.timerEnd = Date.now() + DEAD_DROP_PICK_SEC * 1000;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+export function submitDeadDropPick(code, playerId, vaultId, action = 'loot') {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'dead-drop-pick' || !room.deadDropState) {
+    return { error: 'Cannot lock in a vault right now' };
+  }
+  const res = deadDropPick(room.deadDropState, room.players, playerId, vaultId, action);
+  if (res.error) return { error: res.error, room };
+  room.lastActivityMs = Date.now();
+  if (res.resolved) {
+    room.phase = 'dead-drop-reveal';
+    room.timerEnd = null;
+  }
+  return { room, resolved: res.resolved };
+}
+
+export function expireDeadDropPick(code) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'dead-drop-pick' || !room.deadDropState) return null;
+  resolveDeadDropRound(room.deadDropState, room.players);
+  room.phase = 'dead-drop-reveal';
+  room.timerEnd = null;
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+export function nextDeadDropRound(code) {
+  const room = rooms.get(code);
+  if (!room || room.phase !== 'dead-drop-reveal' || !room.deadDropState) return null;
+  if (room.round >= DEAD_DROP_ROUNDS) {
+    room.phase = 'end';
+    room.timerEnd = null;
+    room.lastActivityMs = Date.now();
+    return room;
+  }
+  const prevTraps = room.deadDropState.trapsRemaining;
+  room.round += 1;
+  const state = createDeadDropRoundState(room.players, room.deadDropOptions, room.round, prevTraps);
+  room.deadDropState = state;
+  if (state.extremeMode) {
+    room.phase = 'dead-drop-bluff';
+    room.timerEnd = Date.now() + DEAD_DROP_BLUFF_SEC * 1000;
+  } else {
+    room.phase = 'dead-drop-pick';
+    room.timerEnd = Date.now() + DEAD_DROP_PICK_SEC * 1000;
+  }
+  room.lastActivityMs = Date.now();
+  return room;
+}
